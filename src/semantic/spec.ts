@@ -1,46 +1,30 @@
 /**
- * The query spec: the ONLY thing the model writes. It names entities, fields, values, segments and metrics from
- * the semantic layer; the compiler (compile.ts) validates it and builds the Mongo query. The model never writes
- * Mongo operators, so it cannot run anything unsafe, and every spec can be explained back to the user.
+ * The plan: the ONLY thing the planner model writes. It picks a route and, for data questions, writes 1-3 MongoDB
+ * aggregation pipelines (with macros) that the code validates, secures and runs read-only (src/query/*).
+ * Nothing is predefined per question type: counts, lists, rankings, KPIs, rates, comparisons and "why is this number
+ * different" diagnostics are all just pipelines.
  */
 import { z } from 'zod';
-import { ENTITY_NAMES } from './model.js';
+import { COLLECTIONS } from '../query/schema.js';
 
-const Scalar = z.union([z.string(), z.number(), z.boolean()]);
-
-export const SpecFilterSchema = z.object({
-  field: z.string().describe('field of the entity, or "<link>.<field>" for a linked entity (e.g. task.department, domains.status)'),
-  op: z.enum(['eq', 'ne', 'in', 'nin', 'contains', 'gt', 'gte', 'lt', 'lte', 'between', 'exists']),
-  value: z.union([Scalar, z.array(Scalar)]).optional().describe('people by name; dates as tokens like last_month, 2026-05, today; between = [from, to]'),
+export const QuerySchema = z.object({
+  purpose: z.string().min(1).max(240).describe('one plain sentence: what this query counts or lists (shown to the user as "Interpreted as")'),
+  collection: z.enum(COLLECTIONS as [string, ...string[]]),
+  pipeline: z.array(z.record(z.string(), z.unknown())).min(1).max(15).describe('MongoDB aggregation stages, each like {"$match": {...}}'),
 });
-export type SpecFilter = z.infer<typeof SpecFilterSchema>;
+export type Query = z.infer<typeof QuerySchema>;
 
-export const QuerySpecSchema = z.object({
-  entity: z.enum(ENTITY_NAMES),
-  mode: z.enum(['count', 'list', 'group', 'value']).describe('count = how many; list = show records; group = per/by/top; value = one sum/avg/min/max/metric'),
-  filters: z.array(SpecFilterSchema).default([]),
-  segments: z.array(z.string()).default([]).describe('named business filters, e.g. overdue, under_development, delayed_ever, open_task'),
-  groupBy: z.array(z.object({ field: z.string(), bucket: z.enum(['day', 'month', 'year']).optional() })).max(2).default([]),
-  measure: z.object({
-    op: z.enum(['count', 'count_distinct', 'sum', 'avg', 'min', 'max', 'metric']),
-    field: z.string().optional().describe('numeric field for sum/avg/min/max; field for count_distinct'),
-    metric: z.string().optional().describe('metric name when op = metric, e.g. qa_pass_rate'),
-  }).optional(),
-  having: z.object({ op: z.enum(['gt', 'gte', 'lt', 'lte', 'eq']), value: z.number() }).optional().describe('keep only groups whose measure passes this'),
-  fields: z.array(z.string()).max(8).default([]).describe('columns for mode=list'),
-  sort: z.object({ by: z.string().describe('"value" (the measure) or a field'), dir: z.enum(['asc', 'desc']) }).optional(),
-  limit: z.number().int().min(1).max(200).optional(),
-});
-export type QuerySpec = z.infer<typeof QuerySpecSchema>;
-
-/** What the understand step returns: a query, or another way to answer. */
 export const PlanSchema = z.object({
-  kind: z.enum(['query', 'person', 'hierarchy', 'kpi', 'text_lookup', 'explain', 'clarify', 'out_of_scope']).describe(
-    'query = numbers/lists from the data; person = everything about one person; hierarchy = who reports to whom; kpi = monthly team-lead targets vs actual; text_lookup = descriptions/explanations/permissions; explain = the user asks about or disputes an earlier answer of this conversation (why, how it was counted, it differs from the dashboard/another number); clarify = the question is ambiguous; out_of_scope = not about this data'),
-  spec: QuerySpecSchema.optional(),
-  person: z.string().optional().describe('for person/hierarchy: the name as the user wrote it'),
-  month: z.string().optional().describe('for kpi: YYYY-MM'),
-  clarification: z.string().optional().describe('for clarify: the question to ask the user'),
+  route: z.enum(['data', 'rag', 'clarify', 'out_of_scope']).describe(
+    'data = answer from the records with queries (counts, lists, rankings, KPIs, rates, people, reporting lines, why a number is what it is); rag = describe/explain the text of specific records (what a project is about, POC details, permissions); clarify = cannot be understood; out_of_scope = not about this data'),
+  queries: z.array(QuerySchema).max(3).default([]),
+  present: z.object({
+    kind: z.enum(['auto', 'number', 'table', 'chart', 'text']).default('auto'),
+    title: z.string().max(120).optional(),
+  }).optional(),
+  search: z.string().max(300).optional().describe('for rag: the standalone search text (follow-ups resolved), e.g. "POC projects for E-Commerce"'),
+  termsNotUsed: z.array(z.object({ term: z.string(), reason: z.string() })).default([]).describe('recognised values deliberately not used as conditions, with the reason'),
+  clarification: z.string().optional().describe('for clarify: the question to ask'),
   options: z.array(z.string()).optional(),
 });
 export type Plan = z.infer<typeof PlanSchema>;

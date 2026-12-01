@@ -1,0 +1,66 @@
+/**
+ * Validator / executor safety checks (needs the DB for value lists, no chat model):
+ *  - writes, server-side JavaScript, other collections and sensitive fields are rejected or unreachable
+ *  - repair messages tell the model how to fix names on id fields, wrong values, unknown fields
+ * Run: npx tsx tests/validate.ts
+ */
+import 'dotenv/config';
+import { ClarifyError, QueryEngine, ToolInputError } from '../src/analytics/engine.js';
+import { closeDb, connectDb } from '../src/db/client.js';
+import { QueryExecutor } from '../src/query/execute.js';
+
+let failed = 0;
+const check = (name: string, ok: boolean, detail = ''): void => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `  ${detail}`}`); };
+
+const db = await connectDb();
+const engine = new QueryEngine(db);
+const exec = new QueryExecutor(engine, db);
+
+async function rejects(name: string, collection: string, pipeline: Record<string, unknown>[], expect: RegExp): Promise<void> {
+  try {
+    await exec.prepare({ purpose: name, collection, pipeline });
+    check(name, false, 'was accepted');
+  } catch (e) {
+    const m = e instanceof Error ? e.message : String(e);
+    check(name, (e instanceof ToolInputError || e instanceof ClarifyError) && expect.test(m), m.slice(0, 160));
+  }
+}
+
+await rejects('$out is rejected', 'domains', [{ $match: {} }, { $out: 'x' }], /not allowed/);
+await rejects('$merge is rejected', 'domains', [{ $merge: { into: 'x' } }], /not allowed/);
+await rejects('$where is rejected', 'domains', [{ $match: { $where: 'sleep(1000)' } }], /not allowed/);
+await rejects('$function is rejected', 'domains', [{ $addFields: { x: { $function: { body: 'return 1', args: [], lang: 'js' } } } }], /not allowed/);
+await rejects('$unionWith is rejected', 'domains', [{ $unionWith: 'users' }], /not allowed/);
+await rejects('unknown collection', 'system.users', [{ $match: {} }], /Unknown collection/);
+await rejects('$lookup into a non-allowed collection', 'domains', [{ $lookup: { from: 'secrets', localField: 'x', foreignField: '_id', as: 'y' } }], /not an available collection/);
+await rejects('password field is unknown', 'users', [{ $match: { password: { $exists: true } } }], /Unknown field "password"/);
+await rejects('credentials are unknown', 'domains', [{ $project: { c: '$submission.credentials' } }], /Unknown field/);
+await rejects('$graphLookup outside users', 'domains', [{ $graphLookup: { from: 'tasks', startWith: '$taskId', connectFromField: '_id', connectToField: '_id', as: 't' } }], /only available on "users"/);
+await rejects('name on a user-id field', 'domains', [{ $match: { developers: 'Ajay Chauhan' } }], /\$user/);
+await rejects('project code on taskId', 'domains', [{ $match: { taskId: 'RD-652' } }], /\$task/);
+await rejects('not a stored value', 'domains', [{ $match: { status: 'Finished' } }], /not a stored value/);
+await rejects('unknown segment', 'domains', [{ $match: { $segment: 'nope' } }], /Unknown segment/);
+await rejects('segment on the wrong collection', 'tasks', [{ $match: { $segment: 'overdue' } }], /about domains/);
+await rejects('too many stages', 'domains', Array.from({ length: 16 }, () => ({ $match: {} })), /maximum/);
+
+// Accepted and secured: projection first, sensitive data unreachable even through lookups.
+const p = await exec.prepare({ purpose: 'users via lookup', collection: 'domains', pipeline: [{ $limit: 1 }, { $lookup: { from: 'users', localField: 'developers', foreignField: '_id', as: 'devs' } }] });
+const first = p.pipeline.find((s) => '$project' in s) as Record<string, Record<string, unknown>> | undefined;
+check('pipeline starts with the allow-list projection', !!first && !('submission' in (first['$project'] ?? {})) && 'submission.complexity' in (first['$project'] ?? {}));
+const lookup = p.pipeline.find((s) => '$lookup' in s) as { $lookup: { pipeline: Record<string, Record<string, unknown>>[] } } | undefined;
+check('lookup sub-pipeline is projected', !!lookup && JSON.stringify(lookup.$lookup.pipeline).includes('"$project"') && !JSON.stringify(lookup.$lookup.pipeline).includes('password'));
+const run = await exec.run(p);
+check('no password in lookup output', !JSON.stringify(run.rows).toLowerCase().includes('password'));
+
+const g = await exec.run(await exec.prepare({ purpose: 'graph', collection: 'users', pipeline: [{ $limit: 1 }, { $graphLookup: { from: 'users', startWith: '$_id', connectFromField: '_id', connectToField: 'reportingTo', as: 'team' } }] }));
+check('graphLookup output has no sensitive fields', !/password|email|phone/i.test(JSON.stringify(g.rows)));
+
+const fixed = await exec.prepare({ purpose: 'case', collection: 'domains', pipeline: [{ $match: { status: 'terminated' } }, { $count: 'n' }] });
+check('value casing is fixed with a note', fixed.notes.some((n) => n.includes('Terminated')));
+
+const lim = await exec.prepare({ purpose: 'limit', collection: 'domains', pipeline: [{ $match: {} }] });
+check('row output is capped', JSON.stringify(lim.pipeline[lim.pipeline.length - 1]) === '{"$limit":201}');
+
+await closeDb();
+console.log(failed ? `\n${failed} FAILED` : '\nALL PASSED');
+process.exitCode = failed ? 1 : 0;

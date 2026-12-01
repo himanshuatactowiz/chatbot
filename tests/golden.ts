@@ -80,6 +80,10 @@ const CASES: Case[] = [
   // QA
   { q: 'how many QA records failed', expect: { number: n('qadatas', { qaOutcome: 'QA Fail' }) } },
   { q: 'show qa pass rate per person', expect: { names: ['QA person', 'Pass rate'] } },
+  // dynamic queries: field-to-field comparison, app words, explanations
+  { q: 'how many domains were completed after their target date', expect: { number: async (db) => (await db.collection('domains').aggregate([{ $match: await live(engine, 'domains', { completeDate: { $ne: null }, targetDate: { $ne: null }, $expr: { $gt: ['$completeDate', '$targetDate'] } }) }, { $count: 'n' }]).toArray())[0]?.['n'] as number ?? 0 } },
+  { q: 'in the dashboard I see 219 terminated domains, why is yours different?', expect: { number: n('domains', { status: 'Terminated' }) } },
+  { q: 'how many dashboard tasks are there', expect: { number: n('tasks', { taskType: 'Dashboard' }) } },
   // ambiguity: ask, don't guess
   { q: 'how many domains is Ajay working on', expect: { names: ['Ajay Chauhan'] } },
   { q: 'how many domains are in xyzzy status', expect: { refuse: true } },

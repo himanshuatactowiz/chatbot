@@ -8,8 +8,17 @@ interface ChatEvents {
     records: { type: string; title: string; score: number }[];
   };
   done: { seconds: number; model: string; temperature: number; aborted: boolean; perf?: string };
+  envelope: Envelope;
   error: { message: string };
 }
+
+type Scalar = string | number | boolean | null;
+type Block =
+  | { type: 'metric'; label: string; value: Scalar; title?: string }
+  | { type: 'table'; title?: string; columns: string[]; rows: Scalar[][]; total: number; truncated: boolean }
+  | { type: 'chart'; title?: string; kind: 'bar' | 'line'; labels: string[]; series: { name: string; values: (number | null)[] }[] }
+  | { type: 'text'; text: string };
+interface Envelope { blocks: Block[]; interpretation: string[]; notes: string[]; queries: { purpose: string; collection: string; pipeline: unknown[] }[] }
 
 type Config = Record<string, string | number | boolean | undefined>;
 
@@ -184,6 +193,7 @@ async function send(text: string): Promise<void> {
   const label = status.querySelector('.label') as HTMLElement;
   let answer = '';
   let gotToken = false;
+  let gotData = false;
   setBusy(true);
   controller = new AbortController();
 
@@ -202,6 +212,11 @@ async function send(text: string): Promise<void> {
       const d = ev.data as ChatEvents[keyof ChatEvents];
       if (ev.event === 'status') {
         label.textContent = (d as ChatEvents['status']).text;
+      } else if (ev.event === 'envelope') {
+        status.remove();
+        body.before(renderEnvelope(d as ChatEvents['envelope']));
+        gotData = true;
+        scrollDown();
       } else if (ev.event === 'token') {
         if (!gotToken) { gotToken = true; status.remove(); body.classList.add('caret'); }
         answer += (d as ChatEvents['token']).text;
@@ -225,7 +240,7 @@ async function send(text: string): Promise<void> {
   } catch (e) {
     status.remove();
     if (e instanceof DOMException && e.name === 'AbortError') {
-      if (!answer) body.innerHTML = '<p><em>Stopped.</em></p>';
+      if (!answer && !gotData) body.innerHTML = '<p><em>Stopped.</em></p>';
     } else {
       bubble.classList.add('error');
       body.textContent = `Something went wrong: ${e instanceof Error ? e.message : String(e)}`;
@@ -236,6 +251,104 @@ async function send(text: string): Promise<void> {
     setBusy(false);
     scrollDown();
   }
+}
+
+// ---------- answer envelope (data blocks, rendered before the summary) ----------
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const fmt = (v: Scalar): string => (v === null ? '—' : typeof v === 'number' ? v.toLocaleString() : String(v));
+
+function renderEnvelope(env: Envelope): HTMLElement {
+  const root = el('div', 'body env');
+  let metrics: HTMLElement | undefined;
+  for (const b of env.blocks) {
+    if (b.type !== 'metric') metrics = undefined;
+    if (b.type === 'metric') {
+      if (!metrics) { if (b.title) root.append(el('div', 'block-title', b.title)); metrics = el('div', 'metrics'); root.append(metrics); }
+      const card = el('div', 'metric');
+      card.append(el('div', 'metric-value', fmt(b.value)), el('div', 'metric-label', b.label));
+      metrics.append(card);
+    } else if (b.type === 'text') root.append(el('p', '', b.text));
+    else if (b.type === 'table') root.append(renderTable(b));
+    else root.append(renderChart(b));
+  }
+  if (env.interpretation.length) root.append(el('p', 'interp', `Interpreted as: ${env.interpretation.join(' · ')}`));
+  if (env.notes.length) root.append(el('p', 'interp', `Notes: ${env.notes.join('; ')}`));
+  if (env.queries.length) {
+    const d = el('details', 'src');
+    d.append(el('summary', '', 'Query used'), el('pre', '', env.queries.map((q) => `// ${q.purpose}\ndb.${q.collection}.aggregate(${JSON.stringify(q.pipeline, null, 1)})`).join('\n\n')));
+    root.append(d);
+  }
+  return root;
+}
+
+/** Table with click-to-sort headers (numbers sort numerically). */
+function renderTable(b: Extract<Block, { type: 'table' }>): HTMLElement {
+  const wrap = el('div');
+  if (b.title) wrap.append(el('div', 'block-title', b.title));
+  const table = el('table', 'data');
+  const thead = el('thead'); const tr = el('tr');
+  const tbody = el('tbody');
+  let rows = b.rows.slice();
+  let sortCol = -1; let dir = 1;
+  const fill = (): void => {
+    tbody.replaceChildren(...rows.map((r) => { const row = el('tr'); for (const c of r) { const td = el('td', typeof c === 'number' ? 'num' : '', fmt(c)); row.append(td); } return row; }));
+  };
+  b.columns.forEach((c, i) => {
+    const th = el('th', '', c);
+    th.addEventListener('click', () => {
+      dir = sortCol === i ? -dir : (typeof b.rows[0]?.[i] === 'number' ? -1 : 1); sortCol = i;
+      rows = b.rows.slice().sort((x, y) => {
+        const a = x[i] ?? null; const z = y[i] ?? null;
+        if (a === z) return 0; if (a === null) return 1; if (z === null) return -1;
+        return (typeof a === 'number' && typeof z === 'number' ? a - z : String(a).localeCompare(String(z))) * dir;
+      });
+      thead.querySelectorAll('th').forEach((h, j) => { h.dataset['sort'] = j === i ? (dir > 0 ? 'asc' : 'desc') : ''; });
+      fill();
+    });
+    tr.append(th);
+  });
+  thead.append(tr); table.append(thead, tbody); fill();
+  wrap.append(table);
+  wrap.append(el('div', 'table-foot', `${b.total.toLocaleString()} row${b.total === 1 ? '' : 's'}${b.truncated ? ' (first 200 shown)' : ''}`));
+  return wrap;
+}
+
+/** Dependency-free SVG bar / line chart. */
+function renderChart(b: Extract<Block, { type: 'chart' }>): HTMLElement {
+  const wrap = el('div', 'chart');
+  if (b.title) wrap.append(el('div', 'block-title', b.title));
+  const W = 640; const H = 240; const P = { l: 44, r: 12, t: 12, b: 48 };
+  const all = b.series.flatMap((s) => s.values.filter((v): v is number => v !== null));
+  const max = Math.max(1, ...all); const n = b.labels.length;
+  const x = (i: number): number => P.l + ((W - P.l - P.r) * (i + 0.5)) / n;
+  const y = (v: number): number => H - P.b - ((H - P.t - P.b) * v) / max;
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('role', 'img');
+  const add = (tag: string, attrs: Record<string, string | number>, text?: string): SVGElement => {
+    const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+    if (text !== undefined) e.textContent = text; svg.append(e); return e;
+  };
+  for (const f of [0, 0.5, 1]) { add('line', { x1: P.l, x2: W - P.r, y1: y(max * f), y2: y(max * f), class: 'grid' }); add('text', { x: P.l - 6, y: y(max * f) + 4, class: 'axis', 'text-anchor': 'end' }, fmt(Math.round(max * f))); }
+  const step = Math.ceil(n / 12);
+  b.labels.forEach((l, i) => { if (i % step === 0) add('text', { x: x(i), y: H - P.b + 16, class: 'axis', 'text-anchor': 'middle' }, l.length > 12 ? `${l.slice(0, 11)}…` : l); });
+  b.series.forEach((s, si) => {
+    if (b.kind === 'line') {
+      const pts = s.values.map((v, i) => (v === null ? null : `${x(i)},${y(v)}`)).filter(Boolean).join(' ');
+      add('polyline', { points: pts, class: `series s${si}`, fill: 'none' });
+    } else {
+      const bw = ((W - P.l - P.r) / n) * 0.8 / b.series.length;
+      s.values.forEach((v, i) => { if (v === null) return; const r = add('rect', { x: x(i) - (bw * b.series.length) / 2 + si * bw, y: y(v), width: Math.max(bw, 1), height: H - P.b - y(v), class: `bar s${si}` }); r.append(Object.assign(document.createElementNS(ns, 'title'), { textContent: `${b.labels[i] ?? ''}: ${fmt(v)}` })); });
+    }
+  });
+  wrap.append(svg);
+  if (b.series.length > 1) wrap.append(el('div', 'legend', b.series.map((s) => s.name).join(' · ')));
+  return wrap;
 }
 
 function appendSources(bubble: HTMLElement, s: ChatEvents['sources']): void {
@@ -360,7 +473,7 @@ async function openSettings(): Promise<void> {
   backdrop.hidden = false;
 }
 
-const CHOICES: Record<string, string[]> = { routerMode: ['auto', 'rag', 'tools'], answerMode: ['template', 'llm'] };
+const CHOICES: Record<string, string[]> = { routerMode: ['auto', 'rag', 'tools'], answerMode: ['narrate', 'template', 'llm'] };
 
 function buildField(key: string, current: Config[string]): HTMLElement {
   const wrap = document.createElement('div');

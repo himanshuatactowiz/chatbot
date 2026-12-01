@@ -19,8 +19,11 @@ export const ModelConfigSchema = z.object({
    */
   think: z.boolean().optional(),
   routerMode: z.enum(['auto', 'rag', 'tools']).default('auto'),
-  /** template = format exact tool results directly (fast, no 2nd model call); llm = let the model phrase them. */
-  answerMode: z.enum(['template', 'llm']).default('template'),
+  /**
+   * Data answers always show the exact results first. narrate = then a short model summary (tables / several
+   * queries only; numbers not in the data are dropped); template = no summary (fastest); llm = a longer summary.
+   */
+  answerMode: z.enum(['narrate', 'template', 'llm']).default('narrate'),
   maxToolIterations: z.number().int().min(1).max(8).default(3),
   retrievalTopK: z.number().int().min(1).max(50).default(8),
   minScore: z.number().min(0).max(1).default(0.3),

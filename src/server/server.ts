@@ -129,10 +129,11 @@ export function startServer(deps: ServerDeps, host: string, port: number): Promi
         const cfg = loadConfig();
         const result = await ask(
           deps.graph, message,
-          { onToken: (t) => send('token', { text: t }), onStatus: (m) => send('status', { text: m }) },
+          // Data answers: the typed blocks arrive first (rendered at once), then the summary streams as tokens.
+          { onToken: (t) => send('token', { text: t }), onStatus: (m) => send('status', { text: m }), onEnvelope: (e) => send('envelope', e) },
           sessions.history(sessionId), abort.signal,
         );
-        if (!abort.signal.aborted) sessions.add(sessionId, message, result.answer);
+        if (!abort.signal.aborted) sessions.add(sessionId, message, result.answer, result.meta);
         send('sources', {
           route: result.route,
           rewritten: result.standalone !== message ? result.standalone : undefined,

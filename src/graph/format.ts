@@ -1,4 +1,3 @@
-import type { SpecResult } from '../semantic/compile.js';
 import type { ToolRun } from './graph.js';
 
 type Json = unknown;
@@ -145,37 +144,6 @@ function generic(o: Obj): string {
     } else lines.push(`- **${humanize(k)}**: ${cell(v)}`);
   }
   return `${lines.join('\n')}${filtersLine(o)}`;
-}
-
-/**
- * One renderer for every query result, driven by its shape (number / list / groups / value) — no per-question
- * formatting. Always ends with how the question was understood and any adjustments made to the model's plan.
- */
-export function formatSpecResult(r: SpecResult, notes: string[] = []): string {
-  const ent = r.entity;
-  let body: string;
-  if (r.mode === 'count') {
-    const n = r.count ?? 0;
-    body = `**${n}** ${n === 1 && ent.endsWith('s') ? ent.slice(0, -1) : ent}`;
-  } else if (r.mode === 'value') {
-    const pct = /rate|%/i.test(r.measureLabel ?? '');
-    body = `**${r.value === null || r.value === undefined ? '—' : `${String(r.value)}${pct ? '%' : ''}`}** — ${r.measureLabel ?? 'value'} (over ${String(r.count ?? 0)} ${ent})`;
-  } else if (r.mode === 'list') {
-    const rows = r.rows ?? [];
-    const cols = rows[0] ? Object.keys(rows[0]) : [];
-    body = `Showing **${rows.length}** of **${String(r.total ?? rows.length)}** ${ent}\n\n${table(cols.map(humanize), rows.map((x) => cols.map((c) => x[c])))}`;
-  } else {
-    const groups = r.groups ?? [];
-    const label = r.measureLabel && r.measureLabel !== 'count' ? r.measureLabel : 'Count';
-    const showCount = label !== 'Count';
-    const head = groups.length === 1 && (r.total ?? 0) >= 1
-      ? `**${groups[0]?.key ?? ''}** — ${String(groups[0]?.value ?? '—')}${showCount ? ` (${label})` : ''}`
-      : `**${String(r.total ?? groups.length)}** ${plural(r.total ?? groups.length, 'group')}${(r.total ?? 0) > groups.length ? ` (top ${groups.length} shown)` : ''}`;
-    body = `${head}\n\n${table(['Group', label, ...(showCount ? ['Records'] : [])], groups.map((g) => [g.key, g.value, ...(showCount ? [g.count] : [])]))}`;
-  }
-  const lines = [body, `_Interpreted as: ${r.interpretation}_`];
-  if (notes.length) lines.push(`_Adjusted to match your question: ${notes.join('; ')}_`);
-  return lines.join('\n\n');
 }
 
 /** The question was ambiguous: ask, listing the real options. */

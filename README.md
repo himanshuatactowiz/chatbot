@@ -4,31 +4,53 @@ A command-line chatbot over the `ACT-TaskManagement` MongoDB. Everything runs lo
 
 ## How it works
 
-No keyword routing: the model reads every question and writes a small JSON **query spec** against a **semantic layer**; code validates it, compiles it to a read-only Mongo query and runs it.
+No keyword routing and no predefined question types: the model plans every question and writes real **MongoDB
+aggregation pipelines**; the code validates and secures them, runs them read-only, and renders the exact results.
 
 ```
-question ─► understand (local model, JSON output)
-              prompt: relevant part of the schema + real values found in the question
-                      + most similar verified examples + business definitions + today's date
-          ─► query:  critic checks the spec against your words ─► compile ─► run on Mongo
-                     error or suspicious empty result ─► back to the model with the problem (self-correction)
-          ─► person / hierarchy / KPI: dedicated capabilities
-          ─► descriptive questions: vector search over the index, model answers from the records
-          ─► ambiguous: asks you which one you mean
-answer = generic table/number + "Interpreted as: …" (how the question was understood)
+question ─► extract   values, people, project codes, dates found in the words (hints, no model)
+         ─► plan      ONE model call, JSON output: route + 1-3 pipelines with macros
+                      prompt: rules + full schema with real values + definitions (cached prefix)
+                              + similar verified examples + previous answer (follow-ups, "why")
+         ─► data:     validate ─► expand macros ─► secure ─► run (parallel, 20 s limit)
+                      invalid / Mongo error / ignored hint / suspicious empty ─► plan again with the problem
+                      ─► envelope: metric cards / tables / charts built from the results (no model)
+                      ─► summary: 1-3 sentences streamed after the data; numbers not in the data are dropped
+         ─► rag:      vector search over the index, model answers from the records
+         ─► clarify / out of scope
 ```
 
 | Piece | File |
 |---|---|
-| Semantic layer: entities, links, segments (overdue, under_development, delayed_ever…), metrics (qa_pass_rate…) | `src/semantic/model.ts` (+ fields in `src/analytics/catalog.ts`) |
-| Query spec (what the model writes) | `src/semantic/spec.ts` |
-| Compiler (validation, links, dates, safe Mongo) | `src/semantic/compile.ts` |
-| Date tokens (`last_month`, `2026-05`, `last_7_days`…) | `src/semantic/dates.ts` |
-| Prompt building + model call | `src/semantic/understand.ts` |
-| Verified examples (few-shot) | `config/examples.json` (`src/semantic/examples.ts`) |
-| Critic | `src/semantic/verify.ts` (+ `src/analytics/ground.ts`, `extract.ts`) |
+| Plan schema (what the model writes) | `src/semantic/spec.ts` |
+| Planner prompt + model call | `src/semantic/understand.ts` |
+| Validator (stages, operators, fields, values) | `src/query/validate.ts` |
+| Macros: `$user`, `$task`, `$inPeriod`, `$periodStart/End`, `$now`, `$segment` | `src/query/expand.ts` |
+| Executor (live-record rule, allow-list projection, caps, cache, ids → names) | `src/query/execute.ts` |
+| Collections and readable fields | `src/query/schema.ts` (+ `src/db/projections.ts`, `src/analytics/catalog.ts`) |
+| Answer envelope + markdown | `src/answer/envelope.ts` |
+| Guarded summary | `src/answer/narrate.ts` |
+| Business definitions (segments, metric formulas) | `src/semantic/model.ts` |
+| Verified examples (few-shot) | `config/examples.json` |
 
-**Teaching it:** add a question and its correct plan to `config/examples.json` (or promote reviewed question-bank rows, see below). Similar questions then follow that pattern; no code changes. New business terms go in `SEGMENTS`/`METRICS` in `src/semantic/model.ts`.
+**Safety.** The model only proposes pipelines. Allowed stages: `$match $group $project $addFields $set $unwind
+$lookup $graphLookup(users) $sort $limit $skip $count $facet $bucket $sortByCount $replaceRoot`; `$out`, `$merge`,
+`$where`, `$function`, `$unionWith` and other write/admin/JavaScript operators are rejected anywhere. Every
+pipeline and every `$lookup` sub-pipeline starts with a `$project` of the allow-listed fields, so passwords,
+credentials and other sensitive fields don't exist for the query; `$graphLookup` results are mapped down the same
+way. Rows are capped at 200, each query has a 20 s limit, and the DB user is read-only.
+
+**Accuracy.** Wrong field names, values that aren't stored values, names on id fields and plain-text dates get
+precise repair messages, and the model corrects its plan (up to `maxToolIterations`). Every value recognised in the
+question must be used or explained (`termsNotUsed`, e.g. "dashboard: refers to the app screen"). Dates in the
+user's words must match the period used. The "Interpreted as" line and "Query used" show exactly what ran.
+
+**Speed.** One model call for a single-number answer; tables get a short summary call that streams after the data
+is already on screen. A repeated question reuses its validated plan (no model call); identical queries are cached
+for 60 s; the static prompt prefix is reused by Ollama's KV cache.
+
+**Teaching it:** add a question and its correct plan (pipelines) to `config/examples.json`. Similar questions then
+follow that pattern; no code changes. New business terms go in `SEGMENTS` in `src/semantic/model.ts`.
 
 - **Index sync at startup:** documents are built from the DB (IDs resolved to names), hashed, and only new/changed ones are embedded. The index is stored in `data/index.json`.
 - **Dynamic model settings:** `config/model.json` is re-read for every question.
@@ -128,7 +150,7 @@ Edit `config/model.json` or use `/set`. Either way it applies to the next questi
 | `keepAlive` | How long Ollama keeps the model loaded | `24h` |
 | `think` | Thinking mode for models that support it (`false` = off, faster; unset = model default) | `false` |
 | `routerMode` | `auto`, `rag` (retrieval only) or `tools` (analytics only) | `auto` |
-| `answerMode` | `template` shows exact database results directly (fast, one model call); `llm` has the model phrase them (slower) | `template` |
+| `answerMode` | Data is always shown first. `narrate` adds a 1-3 sentence summary for tables (numbers not in the data are dropped); `template` no summary (fastest); `llm` a longer summary | `narrate` |
 | `maxToolIterations` | Retries when a tool call is invalid | `3` |
 | `retrievalTopK` | Records retrieved per question | `6` |
 | `minScore` | Minimum similarity for retrieved records | `0.3` |
@@ -143,10 +165,10 @@ An invalid value is rejected and the file is left unchanged.
 
 Where the time goes and what keeps it low:
 
-- **Model calls per question:** a standalone analytics question makes exactly one call (the JSON planner). The
-  follow-up rewrite runs only when the message refers back to the conversation ("and On-Hold?", "what about her?")
-  or doesn't name what it is about. Exact results are printed without a second call (`answerMode: template`).
-  Self-correction still runs on errors and suspicious empty results.
+- **Model calls per question:** one planner call (follow-ups are resolved by the planner itself from the previous
+  answer; there is no separate rewrite call). Single numbers need nothing else; tables get a short summary that
+  streams after the data is shown (`answerMode: narrate`; `template` turns it off). A repeated question reuses its
+  validated plan (0 calls). Self-correction still runs on errors and suspicious empty results.
 - **Prompt prefix reuse:** the planner prompt starts with a fixed block of rules, so Ollama reuses its KV cache and
   only evaluates the per-question part. Few-shot plans are sent without empty fields.
 - **Embedding caches:** the question is embedded once (shared by example search, self-correction rounds and
@@ -192,7 +214,8 @@ cp .env.example .env                 # then fill in MONGO_URI / MONGO_DB
 
 # 4. Check everything
 npm run typecheck
-npx tsx tests/spec.ts                # compiler vs. direct Mongo (no LLM)
+npx tsx tests/validate.ts            # safety: rejected operators, sensitive fields unreachable (no LLM)
+npx tsx tests/pipelines.ts           # every example pipeline runs; known ones equal direct Mongo (no LLM)
 npx tsx tests/verify.ts              # builders and tools vs. live DB (no LLM)
 npx tsx tests/extract.ts             # grounding / date parsing (no LLM)
 npx tsx tests/golden.ts              # full chain with gemma4:31b (needs Ollama)
@@ -281,25 +304,23 @@ person overview and the search index leave them out (`QueryEngine.orphans()`), s
 (example: 220 `Terminated` domain records, 219 live; the extra one, `https://fghjk`, belongs to a deleted task). The
 tests compute their expected numbers with the same rule (`tests/live.ts`).
 
-**App words are not filters.** "In the dashboard I see 219…", "the app shows…" do not filter on the task type
-`Dashboard` or the platform `app`; "dashboard tasks" and "app domains" still do (`isAppReference` in
-`src/analytics/extract.ts`).
-
-**Questions about an answer get an explanation.** "Why?", "how did you calculate that?", "the dashboard shows a
-different number" are planned as `explain`: the model explains the earlier answer from its "Interpreted as" line, the
-business definitions and the data rules above, without inventing numbers (one extra model call, only for these).
+**App words and "why" questions are handled by the planner.** "In the dashboard I see 219…" is not filtered on the
+task type `Dashboard`: the plan lists it in `termsNotUsed`. "Why is your number different?" gets diagnostic queries
+built from the previous answer's queries and results, and the summary explains them.
 
 ## The safety net around the model
 
-- **Critic** (`src/semantic/verify.ts`): values the user said must be the ones used ("under development" is not swapped for "in progress"), stated conditions are not dropped, invented fields are removed, dates come from exact parsing. Changes are shown as _Adjusted to match your question_.
-- **Compiler** (`src/semantic/compile.ts`): only catalog fields, only generated read-only stages, time limit and row caps. Errors go back to the model as repair messages; a filtered query with zero results gets one second look.
+- **Validator** (`src/query/validate.ts`): read-only stages only, no server-side JavaScript or writes, allow-listed collections and fields, stored values only, people and project codes through macros. Errors go back to the model as repair messages; a filtered query with zero results gets one second look.
+- **Executor** (`src/query/execute.ts`): allow-list projection at the start of every pipeline and lookup, records of deleted tasks excluded, 20 s limit, 200-row cap.
+- **Coverage check**: every value, person, project code and date recognised in the question is used by the plan or explained in `termsNotUsed`; the period used must equal the one in your words.
 - **Ambiguity is asked, not guessed:** a partial name matching several people, or a word matching several unrelated values, gets "Which one do you mean?" with the real options.
 - **Every answer says how it was understood** (_Interpreted as: …_), so a wrong reading is visible immediately.
 
 ## Tests, the question bank and the learning loop
 
 ```powershell
-npx tsx tests/spec.ts        # every example plan compiles; known ones equal direct Mongo counts (no model)
+npx tsx tests/validate.ts    # validator / executor safety (no model)
+npx tsx tests/pipelines.ts   # every example pipeline runs; known ones equal direct Mongo counts (no model)
 npx tsx tests/verify.ts      # engine and capabilities vs direct Mongo counts
 npx tsx tests/extract.ts     # hints, critic repairs, clarifications, date parsing
 npx tsx tests/golden.ts      # ~40 real questions end to end with the chat model

@@ -1,162 +1,139 @@
 /**
- * The "understand" step: one structured-output model call that turns a question into a Plan (spec.ts).
+ * The planner: one structured-output model call that turns a question into a Plan (spec.ts): a route and, for data
+ * questions, MongoDB aggregation pipelines with macros. Nothing is routed by keywords and nothing is predefined per
+ * question type; the model composes pipelines from the schema, the business definitions and verified examples.
  *
- * The prompt is assembled per question (no keyword routing):
- *  - pruned schema: only entities the question is about (from similar examples, recognised values, entity words)
- *  - value hints: real stored values, and the values/people/codes/dates recognised in the question
- *  - similar verified examples (dynamic few-shot, examples.ts)
- *  - business definitions (segments, metrics) and today's date
- * Repair rounds add the previous plan and the error/feedback so the model can fix it.
- *
- * Order matters for speed: the fixed rules come first so consecutive calls share a prompt prefix that Ollama does
- * not re-evaluate (KV-cache reuse); per-question parts (examples, question, feedback) come last.
+ * Prompt layout, most stable first so Ollama reuses the KV cache of the common prefix between calls:
+ *   rules + full schema (fields, real stored values) + definitions   (static until the data's values change)
+ *   today's date                                                       (changes daily)
+ *   similar verified examples                                          (per question)
+ *   question, recognised values, previous answer, repair feedback      (human message)
  */
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { z } from 'zod';
+import { CATALOG, type EntityDef, type EntityName } from '../analytics/catalog.js';
 import type { QueryEngine } from '../analytics/engine.js';
 import type { Extracted } from '../analytics/extract.js';
 import type { ModelConfig } from '../config/schema.js';
 import { chatInvoke } from '../llm/ollama.js';
+import { EXTRA_COLLECTIONS, LINKS } from '../query/schema.js';
 import { DATE_TOKENS_HELP, ymd } from './dates.js';
-import type { Example, ExampleStore, ScoredExample } from './examples.js';
-import { ENTITIES, ENTITY_NAMES, describeDefinitions, describeModel, fieldsOf, type EntityName } from './model.js';
+import type { Example, ExampleStore } from './examples.js';
+import { METRICS, SEGMENTS } from './model.js';
 import { PlanSchema, type Plan } from './spec.js';
 
 const PLAN_JSON_SCHEMA = z.toJSONSchema(PlanSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
 
-/**
- * Fixed part of the planner prompt. It comes FIRST so it is a byte-identical prefix on every call: Ollama keeps the
- * KV cache of the previous request and only evaluates tokens after the common prefix, so on a 31B model the rules
- * are processed once, not once per question / self-correction round.
- */
-const STATIC_PROMPT = `You translate questions about an internal task-management database into a JSON plan. Never answer from memory: the plan is run on the database.
+const RULES = `You answer questions about an internal task-management MongoDB (web-data-extraction projects) by writing a JSON plan. Never answer from memory: queries run on the database and the user sees the exact results.
 
-RULES:
-- kind "query" for anything about counts, lists, breakdowns, top/most, totals, averages, rates.
-- mode: count = how many; list = show/list/which/give records; group = per/by/each/most/top/least; value = one total/average/rate.
-- "which X has the most Y" = group by X, sort {"by":"value","dir":"desc"}, limit 1.
-- Use segments for business terms (overdue/late, under development/in progress, open, completed task, delayed at least once).
-- Copy stored values exactly as listed in the schema. People go in user fields by name as the user wrote it.
-- Fields of a linked entity use the link name: on domains "task.department"; on tasks "domains.status"; on qa "domain.status".
-- Dates: value is a token (${DATE_TOKENS_HELP}) or op "between" with ["YYYY-MM-DD","YYYY-MM-DD"]. A month without a year means the most recent one.
-- Only add filters the question asks for. Words about the application itself ("in the dashboard", "the app shows", "the report says") are not filters; they are filters only when they describe records ("dashboard tasks", "app domains").
-- kind "explain" when the user asks about or disputes an earlier answer: why, how it was calculated, or that the dashboard/another screen shows a different number.
-- kind "clarify" only when the question cannot be understood at all; "out_of_scope" when it is not about this data.`;
+ROUTES:
+- "data": anything answerable from the records — counts, lists, breakdowns, rankings, KPIs, rates, comparisons, a person's work, reporting lines, team-lead targets, follow-ups, and "why is this number X / different from the dashboard" (write queries that check the difference).
+- "rag": describe or explain the text of specific records (what project X is about, POC details, what a role's permissions are).
+- "clarify": the question cannot be understood (give clarification + options). "out_of_scope": not about this data.
 
-/** Similar examples whose entity joins the pruned schema: the best one always, the next two only when close to it. */
-const FOCUS_EXAMPLE_MARGIN = 0.08;
-
-/** Example plans without empty defaults ([] filters/segments/groupBy/fields): same meaning, fewer prompt tokens. */
-export function compactPlan(plan: Plan): unknown {
-  const strip = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(strip);
-    if (typeof v !== 'object' || v === null) return v;
-    return Object.fromEntries(Object.entries(v)
-      .filter(([, x]) => x !== undefined && !(Array.isArray(x) && x.length === 0))
-      .map(([k, x]) => [k, strip(x)]));
-  };
-  return strip(plan);
-}
+QUERIES (route "data"): 1 to 3 queries, each {purpose, collection, pipeline}.
+- purpose: one plain sentence saying exactly what is counted/listed, with its conditions.
+- Read-only aggregation stages: $match $group $project $addFields $set $unwind $lookup $graphLookup(users only) $sort $limit $skip $count $facet $bucket $sortByCount $replaceRoot.
+- Use only the collections and field paths listed below; copy stored values exactly as listed.
+- People: {"$user": "<name as the user wrote it>"} on user-id fields (never a name string). Project codes: {"$task": "RD-652"} on taskId.
+- Dates: {"<dateField>": {"$inPeriod": "last_month"}} or {"$inPeriod": ["2026-11-01","2026-11-30"]} (inclusive days). Tokens: ${DATE_TOKENS_HELP}. Inside expressions: {"$periodStart": "this_month"}, {"$periodEnd": "this_month"}, {"$now": true}.
+- Business terms: a segment as a $match condition, e.g. {"$match": {"$segment": "overdue"}} (definitions below). Segments only work on their own collection.
+- Ids in results are shown as names automatically (users -> name, tasks -> project code, domains -> name): group by "$developers" (after $unwind) or "$taskId" directly.
+- Counting: {"$count": "count"} for a single number; grouped counts with {"$group": {"_id": "$field", "count": {"$sum": 1}}} then $sort.
+- Rates and KPIs: compute parts with $sum + $cond in $group, then a ratio with $divide in $project/$addFields; percentages ×100 and $round to 1 decimal; guard zero denominators with $cond.
+- Field-to-field comparisons use $expr, e.g. {"$match": {"$expr": {"$gt": ["$completeDate", "$targetDate"]}}}.
+- "top N" = $sort + $limit N. Lists: $project the useful columns (no _id unless it is the label). Rows are capped at 200.
+- Records belonging to deleted tasks are excluded automatically.
+- present.kind: "number" for one value, "table" for rows, "chart" for trends over time or breakdowns worth plotting.
+- termsNotUsed: every value under "Recognised in the question" must be used in a query or listed here with the reason (e.g. {"term": "dashboard", "reason": "refers to the app screen, not the Dashboard task type"}).
+- Follow-ups: use PREVIOUS ANSWER (its queries and results) to resolve "those", "same", "why", and keep its conditions unless the user changes them.`;
 
 export interface UnderstandInput {
   question: string;
   extracted?: Extracted | undefined;
-  /** Previous attempt and what was wrong with it (repair round). */
+  /** Previous answer of the conversation: its queries and a digest of its results (follow-ups, "why"). */
+  previous?: string | undefined;
+  /** Previous attempts and what was wrong with them (repair rounds). */
   feedback?: { plan: unknown; problem: string }[];
   signal?: AbortSignal | undefined;
 }
 
-export interface Understood { plan: Plan; examples: string[]; focus: EntityName[]; raw: string }
+export interface Understood { plan: Plan; examples: string[]; raw: string }
+
+/** Example plans without empty defaults: same meaning, fewer prompt tokens. */
+export function compactPlan(plan: Plan): unknown {
+  const strip = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(strip);
+    if (typeof v !== 'object' || v === null) return v;
+    return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined && !(Array.isArray(x) && x.length === 0)).map(([k, x]) => [k, strip(x)]));
+  };
+  return strip(plan);
+}
 
 export class Understander {
-  /** Schema + definitions text per (focus, value hints); cleared with the engine's caches (reindex). */
-  private readonly schemaText = new Map<string, string>();
+  private schema: Promise<string> | undefined;
 
   constructor(private readonly engine: QueryEngine, private readonly examples: ExampleStore) {
-    engine.onClear(() => this.schemaText.clear());
+    engine.onClear(() => { this.schema = undefined; });
   }
 
   async understand(cfg: ModelConfig, input: UnderstandInput): Promise<Understood> {
-    const similar = await this.examples.similarScored(cfg, input.question, 5);
-    const focus = this.focus(similar, input.extracted);
-    const system = await this.systemPrompt(focus, similar, input.extracted);
-    const human = this.humanPrompt(input);
-    // repeatPenalty 1: a repetition penalty works against JSON (braces, quotes and keys repeat by design).
-    const raw = await chatInvoke('understand', cfg, [new SystemMessage(system), new HumanMessage(human)],
-      { temperature: 0, numPredict: 500, repeatPenalty: 1, format: PLAN_JSON_SCHEMA }, input.signal);
-    const plan = parsePlan(raw);
-    return { plan, examples: similar.map((e) => e.q), focus, raw };
+    const [similar, schema] = await Promise.all([this.examples.similar(cfg, input.question, 5), this.schemaText()]);
+    const examples = similar.map((e: Example) => `Q: ${e.q}\nA: ${JSON.stringify(compactPlan(e.plan))}`).join('\n');
+    const system = `${RULES}\n\n${schema}\n\nToday is ${ymd(new Date())}.\n\nEXAMPLES (verified):\n${examples}`;
+    // repeatPenalty 1: a repetition penalty works against JSON. 900 tokens: pipelines are longer than flat specs.
+    const raw = await chatInvoke('understand', cfg, [new SystemMessage(system), new HumanMessage(this.humanPrompt(input))],
+      { temperature: 0, numPredict: 900, repeatPenalty: 1, format: PLAN_JSON_SCHEMA }, input.signal);
+    return { plan: parsePlan(raw), examples: similar.map((e) => e.q), raw };
   }
 
-  /** Schema pruning: entities from similar examples + recognised values + entity words, plus linked entities. */
-  private focus(similar: ScoredExample[], ex: Extracted | undefined): EntityName[] {
-    const set = new Set<EntityName>();
-    const best = similar[0]?.score ?? 0;
-    // A weakly similar example used to drag an unrelated entity (all its fields and values) into the prompt.
-    for (const [i, e] of similar.slice(0, 3).entries()) {
-      if (i > 0 && e.score < best - FOCUS_EXAMPLE_MARGIN) continue;
-      if (e.plan.spec) set.add(e.plan.spec.entity);
-    }
-    if (ex?.entity) set.add(ex.entity);
-    for (const m of ex?.mentions ?? []) set.add(m.entity);
-    if (ex?.codes.length) { set.add('tasks'); set.add('domains'); }
-    if (ex?.people.length) set.add('users');
-    if (set.has('tasks') || set.has('domains')) { set.add('tasks'); set.add('domains'); }
-    if (set.has('qa')) set.add('domains');
-    return set.size ? ENTITY_NAMES.filter((e) => set.has(e)) : [...ENTITY_NAMES];
-  }
-
-  /** Real values for small enum fields of the focus entities (large ones, like Region, only when mentioned). */
-  private async valueHints(focus: EntityName[], ex: Extracted | undefined): Promise<Record<string, string[]>> {
-    const hints: Record<string, string[]> = {};
-    const jobs = focus.flatMap((e) => Object.entries(fieldsOf(e)).filter(([, def]) => def.kind === 'enum').map(([name, def]) => ({ e, name, def })));
-    // distinct() per field is cached by the engine; a cold start loads them in parallel instead of one by one.
-    const values = await Promise.all(jobs.map((j) => this.engine.enumValues(j.e, j.def)));
-    jobs.forEach(({ e, name }, i) => {
-      const vals = values[i] as string[];
-      if (vals.length <= 15) hints[`${e}.${name}`] = vals;
-      else {
-        const said = (ex?.mentions ?? []).filter((m) => m.entity === e && m.field === name).map((m) => m.text);
-        if (said.length) hints[`${e}.${name}`] = said;
+  /** Full schema with real stored values; built once (cleared on reindex) so it is a stable, cached prompt prefix. */
+  private schemaText(): Promise<string> {
+    this.schema ??= (async () => {
+      const lines: string[] = ['COLLECTIONS AND FIELDS (path: kind; values):'];
+      for (const [entity, def] of Object.entries(CATALOG) as [EntityName, EntityDef][]) {
+        const fields = await Promise.all(Object.values(def.fields).map(async (f) => {
+          let kind: string = f.kind;
+          if (f.kind === 'user') kind = 'user id(s)';
+          else if (f.kind === 'taskcode') kind = 'task id (shown as project code)';
+          else if (f.kind === 'enum') {
+            const vals = await this.engine.enumValues(entity, f);
+            kind = vals.length <= 16 ? `enum: ${vals.join(' | ')}` : `text (${vals.length} values, e.g. ${vals.slice(0, 6).join(' | ')})`;
+          }
+          return `${f.path} (${kind})`;
+        }));
+        const links = Object.entries(LINKS[def.collection as keyof typeof LINKS] ?? {}).filter(([k]) => !Object.values(def.fields).some((f) => f.path === k)).map(([k, to]) => `${k} (id of ${to})`);
+        lines.push(`- ${def.collection}: ${def.description}\n  ${[...fields, ...links].join(', ')}`);
       }
-    });
-    return hints;
-  }
-
-  private async systemPrompt(focus: EntityName[], similar: Example[], ex: Extracted | undefined): Promise<string> {
-    const hints = await this.valueHints(focus, ex);
-    const key = JSON.stringify([focus, hints]);
-    let schema = this.schemaText.get(key);
-    if (!schema) {
-      schema = `SCHEMA (only these entities, fields and links exist):\n${describeModel(focus, hints)}\n\nDEFINITIONS:\n${describeDefinitions(focus)}`;
-      if (this.schemaText.size > 200) this.schemaText.clear();
-      this.schemaText.set(key, schema);
-    }
-    const examples = similar.map((e) => `Q: ${e.q}\nA: ${JSON.stringify(compactPlan(e.plan))}`).join('\n');
-    // Most stable first (rules), then today's date, the pruned schema, and the per-question examples last.
-    return `${STATIC_PROMPT}
-
-Today is ${ymd(new Date())}.
-
-${schema}
-
-EXAMPLES (verified):
-${examples}`;
+      for (const [c, d] of Object.entries(EXTRA_COLLECTIONS)) lines.push(`- ${c}: ${d}`);
+      lines.push('', 'SEGMENTS ({"$segment": name} in $match):');
+      for (const [k, s] of Object.entries(SEGMENTS)) lines.push(`- ${k} (${CATALOG[s.entity].collection}): ${s.description}`);
+      lines.push('', 'METRIC DEFINITIONS (compute them with $group):');
+      for (const [k, m] of Object.entries(METRICS)) lines.push(`- ${k} (${CATALOG[m.entity].collection}): ${m.description}`);
+      return lines.join('\n');
+    })();
+    this.schema.catch(() => { this.schema = undefined; });
+    return this.schema;
   }
 
   private humanPrompt(input: UnderstandInput): string {
     const ex = input.extracted;
     const notes: string[] = [];
-    for (const m of ex?.mentions ?? []) notes.push(`"${m.text}" is a value of ${m.entity}.${m.field}`);
+    for (const m of ex?.mentions ?? []) {
+      const def = CATALOG[m.entity] as EntityDef;
+      notes.push(`"${m.text}" looks like a value of ${def.collection}.${def.fields[m.field]?.path ?? m.field}`);
+    }
     for (const p of ex?.people ?? []) notes.push(`"${p.text}" is a person${p.names.length > 1 ? ` (${p.names.length} people match: ${p.names.slice(0, 4).join(', ')})` : p.names[0] !== p.text ? ` (${p.names[0] ?? ''})` : ''}`);
-    for (const c of ex?.codes ?? []) notes.push(`${c} is a project code (projectCode)`);
+    for (const c of ex?.codes ?? []) notes.push(`${c} is a project code`);
     if (ex?.date) {
       const last = new Date(new Date(`${ex.date.toExclusive}T00:00:00Z`).getTime() - 86_400_000);
-      notes.push(`"${ex.date.text}" = between ["${ex.date.from}","${ymd(last)}"]${ex.date.kind ? ` (${ex.date.kind} date)` : ''}`);
+      notes.push(`"${ex.date.text}" = {"$inPeriod": ["${ex.date.from}","${ymd(last)}"]}${ex.date.kind ? ` (${ex.date.kind} date)` : ''}`);
     }
-    let text = `Question: ${input.question}`;
+    let text = '';
+    if (input.previous) text += `PREVIOUS ANSWER:\n${input.previous}\n\n`;
+    text += `Question: ${input.question}`;
     if (notes.length) text += `\nRecognised in the question: ${notes.join('; ')}`;
-    for (const f of input.feedback ?? []) text += `\n\nYour previous plan: ${JSON.stringify(f.plan)}\nProblem: ${f.problem}\nReturn a corrected plan.`;
+    for (const f of input.feedback ?? []) text += `\n\nYour previous plan: ${JSON.stringify(f.plan).slice(0, 2500)}\nProblem: ${f.problem}\nReturn a corrected plan.`;
     return text;
   }
 }
@@ -169,10 +146,8 @@ export function parsePlan(raw: string): Plan {
   try { obj = JSON.parse(json); } catch { throw new PlanError('The plan was not valid JSON.', raw); }
   const p = PlanSchema.safeParse(obj);
   if (!p.success) throw new PlanError(`The plan did not match the schema: ${z.prettifyError(p.error)}`, obj);
-  if (p.data.kind === 'query' && !p.data.spec) throw new PlanError('kind "query" needs a spec.', obj);
+  if (p.data.route === 'data' && !p.data.queries.length) throw new PlanError('route "data" needs at least one query.', obj);
   return p.data;
 }
 
 export class PlanError extends Error { constructor(message: string, readonly plan: unknown) { super(message); } }
-
-export { ENTITIES };

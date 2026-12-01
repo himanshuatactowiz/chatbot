@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { CONFIG_KEYS, CONFIG_PATH, loadConfig, resetConfig, setConfigValue } from '../config/loader.js';
 import { perfSummary } from '../perf/metrics.js';
-import { ask, type buildGraph } from '../graph/graph.js';
+import { ask, type Turn, type buildGraph } from '../graph/graph.js';
 
 const HELP = `Commands:
   /config                 show current model settings (live, re-read from ${CONFIG_PATH})
@@ -19,6 +19,7 @@ export interface ReplHooks {
 
 export async function runRepl(graph: ReturnType<typeof buildGraph>, hooks: ReplHooks): Promise<void> {
   const rl = createInterface({ input: stdin, output: stdout });
+  let turns: Turn[] = []; // conversation memory for follow-ups ("and On-Hold?", "why?")
   console.log(`\nAsk anything about tasks, domains, people, QA… (type /help for commands)\n`);
   try {
     for (;;) {
@@ -35,7 +36,8 @@ export async function runRepl(graph: ReturnType<typeof buildGraph>, hooks: ReplH
         const res = await ask(graph, line, {
           onToken: (t) => process.stdout.write(t),
           onStatus: (m) => { status = m; process.stdout.write(`\r\x1b[2Kbot> \x1b[90m(${m})\x1b[0m\r\x1b[2Kbot> `); },
-        });
+        }, turns);
+        turns = [...turns, { role: 'user' as const, content: line }, { role: 'assistant' as const, content: res.answer, ...(res.meta ? { meta: res.meta } : {}) }].slice(-12);
         process.stdout.write('\n');
         const cfg = loadConfig();
         if (cfg.showSources) printSources(res);

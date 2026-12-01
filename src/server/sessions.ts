@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Turn } from '../graph/graph.js';
+import type { Turn, TurnMeta } from '../graph/graph.js';
 
 const MAX_TURNS = 12; // messages kept (6 exchanges)
 const TTL_MS = 2 * 60 * 60 * 1000;
@@ -24,9 +24,10 @@ export class Sessions {
     return s ? [...s.turns] : [];
   }
 
-  add(id: string, user: string, assistant: string): void {
+  /** `meta` (the answer's queries and a result digest) lets the planner build on this answer in follow-ups. */
+  add(id: string, user: string, assistant: string, meta?: TurnMeta): void {
     const s = this.map.get(id) ?? { turns: [], lastUsed: Date.now() };
-    s.turns.push({ role: 'user', content: user }, { role: 'assistant', content: assistant });
+    s.turns.push({ role: 'user', content: user }, { role: 'assistant', content: assistant, ...(meta ? { meta } : {}) });
     s.turns = s.turns.slice(-MAX_TURNS);
     s.lastUsed = Date.now();
     this.map.set(id, s);

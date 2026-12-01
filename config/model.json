@@ -11,7 +11,7 @@
   "keepAlive": "24h",
   "think": false,
   "routerMode": "auto",
-  "answerMode": "template",
+  "answerMode": "narrate",
   "maxToolIterations": 3,
   "retrievalTopK": 6,
   "minScore": 0.3,

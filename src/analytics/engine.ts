@@ -155,6 +155,7 @@ export class QueryEngine {
     this.semantic.clear();
     this.userList = undefined; this.userMap = undefined; this.taskMap = undefined;
     this.orphanCache = undefined;
+    this.domainNames = undefined;
   }
 
   // ---------- data integrity: records whose parent was deleted ----------
@@ -231,6 +232,35 @@ export class QueryEngine {
     }
     const k = idStr(id);
     return (k && this.taskMap.get(k)) || 'unknown task';
+  }
+
+  /** Task _id for a project code ("RD-652", case-insensitive). */
+  async findTask(code: string): Promise<ObjectId> {
+    const c = code.trim().toUpperCase().replace(/^(RD|OPS)\s*-?\s*(\d+)$/, '$1-$2');
+    const row = await this.db.collection('tasks').findOne({ projectCode: { $regex: `^${escapeRe(c)}$`, $options: 'i' } }, { projection: { _id: 1 } });
+    if (!row) throw new ToolInputError(`No task with project code "${code}".`);
+    return row['_id'] as ObjectId;
+  }
+
+  private domainNames: Map<string, string> | undefined;
+  /**
+   * Readable label for an id found in a query result: a user's name, a task's project code, a domain's name, else the
+   * hex id. Lets query results group by "$developers" or "$taskId" and still show names.
+   */
+  async idLabel(id: unknown): Promise<string> {
+    const k = idStr(id);
+    if (!k) return String(id);
+    await this.users();
+    const user = this.userMap?.get(k);
+    if (user) return user;
+    if (!this.taskMap) await this.taskCode(id);
+    const task = this.taskMap?.get(k);
+    if (task) return task;
+    if (!this.domainNames) {
+      const rows = await this.db.collection('domains').find({}, { projection: { name: 1 } }).toArray();
+      this.domainNames = new Map(rows.map((r) => [(r['_id'] as ObjectId).toHexString(), str(r['name']) ?? k]));
+    }
+    return this.domainNames.get(k) ?? k;
   }
 
   async findUsers(name: string): Promise<{ id: ObjectId; name: string }[]> {
