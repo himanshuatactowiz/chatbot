@@ -31,14 +31,21 @@ export interface BuildContext {
 
 /** Reads the (allow-listed) collections and builds one readable document per entity. */
 export async function buildDocuments(db: Db, log: (m: string) => void = () => undefined): Promise<IndexedDoc[]> {
-  const [users, tasks, domains, qadatas, logs, annotations, annHist, pocs, roles, targets, kpis, ruleSets, qaReports] =
+  const [users, tasks, allDomains, allQa, logs, annotations, annHist, pocs, roles, targets, kpis, ruleSets, qaReports] =
     await Promise.all([
       fetchAll(db, 'users'), fetchAll(db, 'tasks'), fetchAll(db, 'domains'), fetchAll(db, 'qadatas'),
       fetchAll(db, 'activitylogs'), fetchAll(db, 'annotations'), fetchAll(db, 'annotationhistories'),
       fetchAll(db, 'pocs'), fetchAll(db, 'rolepermissions'), fetchAll(db, 'teamkpitargets'),
       fetchAll(db, 'kpisnapshots'), fetchAll(db, 'qa_rule_sets'), fetchAll(db, 'qa_reports'),
     ]);
-  log(`read ${users.length} users, ${tasks.length} tasks, ${domains.length} domains, ${qadatas.length} qa, ${logs.length} logs`);
+  // Domains whose task was deleted, and QA records of such/deleted domains, are not live data (the app never shows
+  // them; the query engine leaves them out too): keep them out of the retrievable text as well.
+  const taskIds = new Set(tasks.map((t) => idStr(t['_id'])).filter((x): x is string => x !== undefined));
+  const domains = allDomains.filter((d) => { const t = idStr(d['taskId']); return t !== undefined && taskIds.has(t); });
+  const liveDomainIds = new Set(domains.map((d) => idStr(d['_id'])).filter((x): x is string => x !== undefined));
+  const qadatas = allQa.filter((q) => { const d = idStr(q['domainId']); return d !== undefined && liveDomainIds.has(d); });
+  const skipped = allDomains.length - domains.length + allQa.length - qadatas.length;
+  log(`read ${users.length} users, ${tasks.length} tasks, ${domains.length} domains, ${qadatas.length} qa, ${logs.length} logs${skipped ? ` (skipped ${allDomains.length - domains.length} domains / ${allQa.length - qadatas.length} qa records of deleted tasks)` : ''}`);
 
   const userById = new Map<string, Raw>(users.flatMap((u) => { const id = idStr(u['_id']); return id ? [[id, u] as [string, Raw]] : []; }));
   const ctx: BuildContext = {

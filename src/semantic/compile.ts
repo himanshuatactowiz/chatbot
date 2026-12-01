@@ -89,6 +89,10 @@ export class SpecCompiler {
       if (Object.keys(m.match).length) clauses.push(m.match);
       // Date ranges were already described in words by toEngineFilters; drop the raw timestamp copies.
       applied.push(...m.applied.filter((a) => !/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(a)));
+    } else {
+      // Orphaned records (parent deleted) are left out; engine.buildMatch already does this when it runs.
+      const live = await this.engine.liveClause(entity);
+      if (live) clauses.push(live);
     }
     for (const [name, g] of byLink) {
       const sub = await this.buildMatch(g.rel.entity, g.filters, [], now);
@@ -108,7 +112,8 @@ export class SpecCompiler {
   }
 
   /** Records of `rel`'s owner whose linked records match `sub`. */
-  private async linkClause(rel: Relation, sub: Document): Promise<Document> {
+  private async linkClause(rel: Relation, sub0: Document): Promise<Document> {
+    const sub = await this.engine.live(rel.entity, sub0); // linked records must be live too
     if ('local' in rel) {
       const ids = (await this.coll(rel.entity).find(sub, { projection: { _id: 1 }, maxTimeMS: MAX_TIME_MS }).toArray()).map((d) => d['_id'] as ObjectId);
       return { [rel.local]: { $in: ids } };

@@ -165,6 +165,8 @@ export class Extractor {
       for (const m of q.matchAll(p.re)) {
         const s = m.index; const e = s + m[0].length;
         if (!free(s, e)) continue;
+        // "in the dashboard I see 219": the app's screen, not the task type "Dashboard".
+        if (isAppReference(q, p.text, s, e)) { take(s, e); continue; }
         const target = pickTarget(p.targets, entity);
         if (!target) continue;
         // "completed tasks" is about completeDate, not a domain status.
@@ -212,6 +214,25 @@ export class Extractor {
 
     return { question: q, ...(entity ? { entity } : {}), ...(intent ? { intent } : {}), mentions, people, codes, ...(date ? { date } : {}), leftover, overdue, taskCompletion };
   }
+}
+
+/**
+ * Words for the application itself (its screens and reports) that are also stored values: "Dashboard" is a task type,
+ * "app" a platform. Used about the app ("in the dashboard I see 219", "the app shows…") they are not a condition on
+ * the data; used about records ("dashboard tasks", "the app domains") they still are.
+ */
+const APP_WORDS = new Set(['dashboard', 'app', 'application', 'portal', 'report', 'screen', 'page', 'panel', 'sheet', 'tool', 'system', 'ui', 'software', 'website']);
+const DETERMINER_BEFORE = /\b(the|my|our|your|this|that)\s+$/i;
+const PREP_BEFORE = /\b(in|on|from|at|into|via|through|inside|using|with|per|according to)\s+(the|my|our|your|this|that)\s+$/i;
+const VERB_AFTER = /^\s*(shows?|showing|says|said|displays?|displaying|has|had|is|was|reports?|lists?|gives?|counts?)\b/i;
+const RECORD_AFTER = /^\s*(tasks?|projects?|domains?|websites?|sites?|types?|category|categories|work|jobs?|records?)\b/i;
+
+export function isAppReference(q: string, phrase: string, start: number, end: number): boolean {
+  if (!APP_WORDS.has(phrase.toLowerCase().replace(/s$/, ''))) return false;
+  const before = q.slice(0, start);
+  const after = q.slice(end);
+  if (RECORD_AFTER.test(after) || !DETERMINER_BEFORE.test(before)) return false;
+  return PREP_BEFORE.test(before) || VERB_AFTER.test(after);
 }
 
 /** A phrase that fits several fields: prefer the asked-about entity, then its linked entity, then priority order. */

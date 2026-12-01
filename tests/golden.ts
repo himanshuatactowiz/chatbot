@@ -15,6 +15,7 @@ import { closeDb, connectDb } from '../src/db/client.js';
 import { ask, buildGraph } from '../src/graph/graph.js';
 import { loadIndex } from '../src/index/store.js';
 import { loadConfig } from '../src/config/loader.js';
+import { live } from './live.js';
 
 process.env['NO_QUERY_LOG'] = '1'; // keep test questions out of the real query log
 
@@ -25,7 +26,7 @@ type Expect =
 
 interface Case { q: string; expect: Expect }
 
-const n = (coll: string, filter: object) => async (db: Db): Promise<number> => db.collection(coll).countDocuments(filter);
+const n = (coll: string, filter: object) => async (db: Db): Promise<number> => db.collection(coll).countDocuments(await live(engine, coll, filter));
 const DEV = { status: { $in: ['Under-Development', 'in-progress'] } };
 const OPEN = { status: { $nin: ['submitted', 'Terminated'] } };
 const d = (s: string): Date => new Date(`${s}T00:00:00Z`);
@@ -36,7 +37,7 @@ const userId = async (db: Db, name: string): Promise<unknown> => (await db.colle
 
 const CASES: Case[] = [
   // statuses (the original bug reports)
-  { q: 'how many under development tasks are there', expect: { number: async (db) => (await db.collection('domains').distinct('taskId', DEV)).length } },
+  { q: 'how many under development tasks are there', expect: { number: async (db) => (await db.collection('domains').distinct('taskId', await live(engine, 'domains', DEV))).length } },
   { q: 'give me all the tasks who are under development', expect: { number: n('domains', DEV) } },
   { q: 'now give me all the domains which are under development', expect: { number: n('domains', DEV) } },
   { q: 'How many domains are Terminated?', expect: { number: n('domains', { status: 'Terminated' }) } },
@@ -55,7 +56,7 @@ const CASES: Case[] = [
   { q: 'how many QA people are there', expect: { number: n('users', { role: 'QA' }) } },
   { q: 'how many active developers are there', expect: { number: n('users', { role: 'Developer', isActive: true }) } },
   { q: 'how many team leads do we have', expect: { number: n('users', { role: 'TL' }) } },
-  { q: 'how many domains is Ajay Chauhan working on', expect: { number: async (db) => db.collection('domains').countDocuments({ developers: await userId(db, 'Ajay Chauhan') }) } },
+  { q: 'how many domains is Ajay Chauhan working on', expect: { number: async (db) => db.collection('domains').countDocuments(await live(engine, 'domains', { developers: await userId(db, 'Ajay Chauhan') })) } },
   { q: 'who reports directly to Krushil Gajjar', expect: { number: async (db) => db.collection('users').countDocuments({ reportingTo: await userId(db, 'Krushil Gajjar'), isActive: true }) } },
   // dates
   { q: 'how many tasks were created last month', expect: { number: n('tasks', { createdAt: { $gte: monthStart(-1), $lt: monthStart(0) } }) } },
@@ -63,8 +64,8 @@ const CASES: Case[] = [
   { q: 'how many domains were completed last month', expect: { number: n('domains', { completeDate: { $gte: monthStart(-1), $lt: monthStart(0) } }) } },
   { q: 'how many tasks were assigned this month', expect: { number: n('tasks', { taskAssignedDate: { $gte: monthStart(0), $lt: monthStart(1) } }) } },
   // project codes
-  { q: 'list all domains of RD-652', expect: { number: async (db) => db.collection('domains').countDocuments({ taskId: await taskId(db, 'RD-652') }) } },
-  { q: 'how many domains does OPS-275 have', expect: { number: async (db) => db.collection('domains').countDocuments({ taskId: await taskId(db, 'OPS-275') }) } },
+  { q: 'list all domains of RD-652', expect: { number: async (db) => db.collection('domains').countDocuments(await live(engine, 'domains', { taskId: await taskId(db, 'RD-652') })) } },
+  { q: 'how many domains does OPS-275 have', expect: { number: async (db) => db.collection('domains').countDocuments(await live(engine, 'domains', { taskId: await taskId(db, 'OPS-275') })) } },
   // region / platform
   { q: 'how many app domains are there', expect: { number: n('domains', { typeOfPlatform: 'app' }) } },
   { q: 'how many domains are for both app and web', expect: { number: n('domains', { typeOfPlatform: 'both (app & web)' }) } },

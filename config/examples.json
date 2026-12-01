@@ -48,5 +48,10 @@
   { "q": "which month had the most new tasks", "plan": { "kind": "query", "spec": { "entity": "tasks", "mode": "group", "groupBy": [{ "field": "createdAt", "bucket": "month" }], "sort": { "by": "value", "dir": "desc" }, "limit": 1 } } },
   { "q": "how many developers worked on RD-652", "plan": { "kind": "query", "spec": { "entity": "domains", "mode": "value", "filters": [{ "field": "projectCode", "op": "eq", "value": "RD-652" }], "measure": { "op": "count_distinct", "field": "developers" } } } },
   { "q": "how many web domains in United Kingdom are submitted", "plan": { "kind": "query", "spec": { "entity": "domains", "mode": "count", "filters": [{ "field": "typeOfPlatform", "op": "eq", "value": "web" }, { "field": "Region", "op": "eq", "value": "United Kingdom" }, { "field": "status", "op": "eq", "value": "submitted" }] } } },
-  { "q": "how many domains are due in the next 7 days", "plan": { "kind": "query", "spec": { "entity": "domains", "mode": "count", "filters": [{ "field": "targetDate", "op": "eq", "value": "next_7_days" }], "segments": ["open_domain"] } } }
+  { "q": "how many domains are due in the next 7 days", "plan": { "kind": "query", "spec": { "entity": "domains", "mode": "count", "filters": [{ "field": "targetDate", "op": "eq", "value": "next_7_days" }], "segments": ["open_domain"] } } },
+  {"q":"in the dashboard I am seeing 219 terminated domains, why is your number different","plan":{"kind":"explain"}},
+  {"q":"why","plan":{"kind":"explain"}},
+  {"q":"how did you calculate that number","plan":{"kind":"explain"}},
+  {"q":"that is wrong, the app shows a different total","plan":{"kind":"explain"}},
+  {"q":"how many dashboard tasks are there","plan":{"kind":"query","spec":{"entity":"tasks","mode":"count","filters":[{"field":"taskType","op":"eq","value":"Dashboard"}]}}}
 ]

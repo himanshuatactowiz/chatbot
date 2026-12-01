@@ -11,6 +11,7 @@ import { closeDb, connectDb } from '../src/db/client.js';
 import { SpecCompiler, type SpecResult } from '../src/semantic/compile.js';
 import { PlanSchema } from '../src/semantic/spec.js';
 import { resolvePeriod } from '../src/semantic/dates.js';
+import { live } from './live.js';
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail = ''): void => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `  ${detail}`}`); };
@@ -21,14 +22,14 @@ const compiler = new SpecCompiler(engine, db);
 const now = new Date();
 const per = (t: string) => resolvePeriod(t, now)!;
 const range = (t: string) => ({ $gte: per(t).start, $lt: per(t).end });
-const n = (c: string, f: object) => db.collection(c).countDocuments(f);
+const n = async (c: string, f: object) => db.collection(c).countDocuments(await live(engine, c, f));
 const DEV = { status: { $in: ['Under-Development', 'in-progress'] } };
 const OPEN = { status: { $nin: ['submitted', 'Terminated'] } };
 const id = async (c: string, f: object) => (await db.collection(c).findOne(f))?.['_id'];
 
 /** Known truths keyed by example question: what the result's main number must be. */
 const TRUTH: Record<string, (db: Db) => Promise<number>> = {
-  'how many under development tasks are there': async () => (await db.collection('domains').distinct('taskId', DEV)).length,
+  'how many under development tasks are there': async () => (await db.collection('domains').distinct('taskId', await live(engine, 'domains', DEV))).length,
   'give me all the domains which are under development': () => n('domains', DEV),
   'How many domains are Terminated?': () => n('domains', { status: 'Terminated' }),
   'count the websites that are on hold': () => n('domains', { status: 'On-Hold' }),
@@ -63,7 +64,7 @@ const TRUTH: Record<string, (db: Db) => Promise<number>> = {
     const rd = (await db.collection('tasks').find({ department: 'R&D' }, { projection: { _id: 1 } }).toArray()).map((t) => t['_id']);
     return (await db.collection('domains').aggregate([{ $match: { taskId: { $in: rd } } }, { $group: { _id: '$taskId', n: { $sum: 1 } } }, { $match: { n: { $gt: 3 } } }]).toArray()).length;
   },
-  'how many developers worked on RD-652': async () => (await db.collection('domains').distinct('developers', { taskId: await id('tasks', { projectCode: 'RD-652' }) })).length,
+  'how many developers worked on RD-652': async () => (await db.collection('domains').distinct('developers', await live(engine, 'domains', { taskId: await id('tasks', { projectCode: 'RD-652' }) }))).length,
 };
 
 /** The number a result stands for: count, list total, group total, a group-by's largest group, or the value. */

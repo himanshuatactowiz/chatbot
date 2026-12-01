@@ -153,13 +153,14 @@ export const TOOLS: AnalyticsTool[] = [
           const sample = n ? await db.collection('tasks').find(filter, { projection: { projectCode: 1, title: 1 } }).sort({ createdAt: -1 }).limit(a.listLimit).toArray() : [];
           tasks[label] = { count: n, recent: sample.map((t) => `${str(t['projectCode'])}: ${str(t['title'])}`) };
         }
-        const domByStatus = await db.collection('domains').aggregate([{ $match: { developers: p.id } }, { $group: { _id: '$status', n: { $sum: 1 } } }]).toArray();
+        // Live records only: domains/QA of deleted tasks are not counted (same rule as every other query).
+        const domByStatus = await db.collection('domains').aggregate([{ $match: await engine.live('domains', { developers: p.id }) }, { $group: { _id: '$status', n: { $sum: 1 } } }]).toArray();
         out.push({
           person: p.name, role: str(me?.['role']), department: str(me?.['department']), designation: str(me?.['designation']), active: me?.['isActive'] === true,
           reportsTo: await Promise.all(arr(me?.['reportingTo']).map((x) => engine.userName(x))),
           tasks,
           domainsAsDeveloper: { total: domByStatus.reduce((t, r) => t + (r['n'] as number), 0), byStatus: Object.fromEntries(domByStatus.map((r) => [String(r['_id']), r['n']])) },
-          qa: { submittedToQa: await db.collection('qadatas').countDocuments({ submittedBy: p.id }), assignedAsQaReviewer: await db.collection('qadatas').countDocuments({ assignedTo: p.id }) },
+          qa: { submittedToQa: await db.collection('qadatas').countDocuments(await engine.live('qa', { submittedBy: p.id })), assignedAsQaReviewer: await db.collection('qadatas').countDocuments(await engine.live('qa', { assignedTo: p.id })) },
         });
       }
       return { matches: out };

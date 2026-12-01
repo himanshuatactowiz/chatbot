@@ -275,6 +275,20 @@ So "domains submitted after a delay" = status submitted + `delayed_ever`; "R&D t
 
 **Data quirks worth fixing at the source** (the app is read-only): two statuses for active development, the `delayed` status used for 1 domain, three spellings of "Once-Off", and a user whose `department` is `Admin@123`.
 
+**Records of deleted tasks are not counted.** The app deletes a task without deleting its domains, so those domains (and
+their QA records) stay in the collections, but the app's dashboard never shows them. Every count, list, breakdown,
+person overview and the search index leave them out (`QueryEngine.orphans()`), so numbers match the dashboard
+(example: 220 `Terminated` domain records, 219 live; the extra one, `https://fghjk`, belongs to a deleted task). The
+tests compute their expected numbers with the same rule (`tests/live.ts`).
+
+**App words are not filters.** "In the dashboard I see 219…", "the app shows…" do not filter on the task type
+`Dashboard` or the platform `app`; "dashboard tasks" and "app domains" still do (`isAppReference` in
+`src/analytics/extract.ts`).
+
+**Questions about an answer get an explanation.** "Why?", "how did you calculate that?", "the dashboard shows a
+different number" are planned as `explain`: the model explains the earlier answer from its "Interpreted as" line, the
+business definitions and the data rules above, without inventing numbers (one extra model call, only for these).
+
 ## The safety net around the model
 
 - **Critic** (`src/semantic/verify.ts`): values the user said must be the ones used ("under development" is not swapped for "in progress"), stated conditions are not dropped, invented fields are removed, dates come from exact parsing. Changes are shown as _Adjusted to match your question_.

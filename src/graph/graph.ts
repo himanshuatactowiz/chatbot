@@ -30,6 +30,7 @@ import { EmptyReplyError, chatInvoke, chatStream, embedQuery } from '../llm/olla
 import { Metrics, timed, withMetrics, type PerfReport } from '../perf/metrics.js';
 import { SpecCompiler, type SpecResult } from '../semantic/compile.js';
 import { ExampleStore } from '../semantic/examples.js';
+import { ENTITY_NAMES, describeDefinitions } from '../semantic/model.js';
 import type { Plan } from '../semantic/spec.js';
 import { PlanError, Understander } from '../semantic/understand.js';
 import { verifySpec } from '../semantic/verify.js';
@@ -115,7 +116,21 @@ export function needsRewrite(q: string, ex?: Extracted): boolean {
   return !(namesSubject || (anchored && content.length >= 2));
 }
 
-const OUT_OF_SCOPE = 'I can only answer questions about the task-management data: tasks, domains (websites), people, QA reviews, annotations and the activity log. Try asking about one of those.';
+const EXPLAIN_PROMPT = `You explain how an earlier answer of this chatbot was produced. The chatbot answers from an internal task-management MongoDB with exact database queries; each earlier answer ends with an "Interpreted as" line that lists exactly what was counted.
+Explain, briefly and concretely:
+1. what the earlier answer counted (entity, conditions, dates), using its "Interpreted as" line;
+2. if the user compares it with another number (e.g. the dashboard), the most likely reasons the two can differ, based on the counting rules below (different conditions, date ranges, records of deleted tasks, current vs historical status, timing of the data);
+3. a precise follow-up question the user can ask to check.
+Never invent numbers or facts that are not in the conversation or the rules. If the earlier answer applied a condition the user did not ask for, say so plainly.`;
+
+/** General counting rules (data-specific ones come from engine.dataRules()). */
+const COUNTING_RULES = [
+  'Domain status is the CURRENT status: a domain terminated and later re-opened is no longer counted as Terminated.',
+  'Counts are computed live from the database at question time; a dashboard may cache or filter by date, department or person.',
+  'Tasks have no status of their own; "tasks with status X" means tasks with at least one domain in status X.',
+];
+
+const OUT_OF_SCOPE ='I can only answer questions about the task-management data: tasks, domains (websites), people, QA reviews, annotations and the activity log. Try asking about one of those.';
 
 /** Plans that ran and returned rows are kept; a plan identical to the last one means the model stands by it. */
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -238,6 +253,28 @@ export function buildGraph(deps: GraphDeps) {
     });
   };
 
+  /**
+   * "Why is that 220? The dashboard shows 219." The earlier answers carry their "Interpreted as" line (the exact
+   * conditions used); together with the business definitions and the data-integrity rules the model explains how the
+   * number was produced and what can make another screen differ. It must not invent new numbers.
+   */
+  const explain = async (s: S, config: RunnableConfig | undefined, emit: ((t: string) => void) | undefined) => {
+    if (!s.history.some((t) => t.role === 'assistant')) {
+      const out = 'There is no earlier answer in this conversation to explain yet. Ask the question and I will show exactly how it is counted (the "Interpreted as" line).';
+      emit?.(out);
+      return { answer: out };
+    }
+    const convo = s.history.slice(-6).map((t) => `${t.role === 'user' ? 'User' : 'Assistant'}: ${truncate(t.content, t.role === 'assistant' ? 1500 : 400)}`).join('\n');
+    const rules = await deps.engine.dataRules().catch(() => [] as string[]);
+    onStatus(config, 'explaining the earlier answer…');
+    let out = await chatStream('answer', s.cfg, [
+      new SystemMessage(EXPLAIN_PROMPT),
+      new HumanMessage(`CONVERSATION:\n${convo}\n\nHOW NUMBERS ARE COUNTED:\n${describeDefinitions(ENTITY_NAMES)}\n${[...rules, ...COUNTING_RULES].map((r) => `- ${r}`).join('\n')}\n\nUSER NOW SAYS: ${s.question}`),
+    ], { temperature: Math.min(s.cfg.temperature, 0.1) }, emit, config?.signal);
+    if (out.trim() === '' && !config?.signal?.aborted) { out = 'I could not explain that earlier answer. Its "Interpreted as" line lists the exact conditions that were counted.'; emit?.(out); }
+    return { answer: out };
+  };
+
   const respond = async (s: S, config?: RunnableConfig) => {
     const emit = onToken(config);
     const done = (out: string) => { emit?.(out); return { answer: out }; };
@@ -246,6 +283,7 @@ export function buildGraph(deps: GraphDeps) {
     if (s.clarify) return done(clarifyMessage(s.clarify));
     if (kind === 'clarify' && s.plan?.clarification) return done(s.plan.options?.length ? clarifyMessage({ question: s.plan.clarification, options: s.plan.options }) : s.plan.clarification);
     if (kind === 'out_of_scope') return done(OUT_OF_SCOPE);
+    if (kind === 'explain') return explain(s, config, emit);
 
     const good = s.toolRuns.filter((r) => r.output);
     if (kind !== 'text_lookup' && !good.length) return done(cannotQueryMessage(s.toolRuns));

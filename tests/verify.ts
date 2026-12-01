@@ -3,6 +3,7 @@ import { QueryEngine } from '../src/analytics/engine.js';
 import { TOOL_BY_NAME } from '../src/analytics/tools.js';
 import { closeDb, connectDb } from '../src/db/client.js';
 import { buildDocuments } from '../src/index/builders.js';
+import { live } from './live.js';
 
 const db = await connectDb();
 const engine = new QueryEngine(db);
@@ -20,7 +21,7 @@ const taskDoc = docs.find((d) => d.type === 'task');
 console.log('\n--- sample task doc ---\n' + taskDoc?.text.slice(0, 900));
 console.log('\n--- sample domain doc ---\n' + docs.find((d) => d.type === 'domain' && d.text.includes('QA outcome'))?.text.slice(0, 900));
 
-const direct = async (c: string, q: object): Promise<number> => db.collection(c).countDocuments(q);
+const direct = async (c: string, q: object): Promise<number> => db.collection(c).countDocuments(await live(engine, c, q));
 const r1 = await run('count', { entity: 'domains', filters: [{ field: 'status', op: 'eq', value: 'terminated' }] });
 check('domains Terminated', r1['count'] === (await direct('domains', { status: 'Terminated' })), `= ${String(r1['count'])}`);
 const r2 = await run('count', { entity: 'tasks', filters: [{ field: 'department', value: 'R&D' }] });
@@ -37,7 +38,7 @@ try { await run('count', { entity: 'users', filters: [{ field: 'password', value
 catch (e) { check('password field blocked', e instanceof Error && e.message.includes('Unknown field')); }
 
 // ---- cross-entity: "tasks" questions about per-domain fields (status lives on domains) ----
-const udTasks = (await db.collection('domains').distinct('taskId', { status: 'Under-Development' })).length;
+const udTasks = (await db.collection('domains').distinct('taskId', await live(engine, 'domains', { status: 'Under-Development' }))).length;
 const udDomains = await direct('domains', { status: 'Under-Development' });
 const c1 = await run('count', { entity: 'tasks', filters: [{ field: 'status', op: 'eq', value: 'Under-Development' }] });
 check('tasks by domain status (count)', c1['count'] === udTasks && c1['matchingDomains'] === udDomains, `= ${String(c1['count'])} tasks / ${String(c1['matchingDomains'])} domains`);
@@ -61,7 +62,7 @@ for (const literal of ['Under-Development', 'in-progress']) {
   check(`literal "${literal}" selects one status`, r['count'] === (await direct('domains', { status: literal })), `= ${String(r['count'])}`);
 }
 const c6 = await run('list_records', { entity: 'tasks', fields: ['projectCode', 'title', 'status'], filters: [{ field: 'status', value: 'under development' }], limit: 50 });
-const devTasks = (await db.collection('domains').distinct('taskId', { status: { $in: ['Under-Development', 'in-progress'] } })).length;
+const devTasks = (await db.collection('domains').distinct('taskId', await live(engine, 'domains', { status: { $in: ['Under-Development', 'in-progress'] } }))).length;
 check('list "under development" tasks: all domains + distinct tasks', c6['totalMatching'] === devBoth && c6['distinctTasks'] === devTasks, `= ${String(c6['totalMatching'])} domains / ${String(c6['distinctTasks'])} tasks`);
 const c7 = await run('stat', { entity: 'tasks', field: 'delayedCount', op: 'sum', filters: [] });
 check('stat on a domain field for tasks', c7['entity'] === 'domains' && typeof c7['value'] === 'number', JSON.stringify(c7));

@@ -12,6 +12,7 @@ import { Extractor, parseDate } from '../src/analytics/extract.js';
 import { groundArgs } from '../src/analytics/ground.js';
 import { TOOL_BY_NAME } from '../src/analytics/tools.js';
 import { closeDb, connectDb } from '../src/db/client.js';
+import { live } from './live.js';
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail = ''): void => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name} ${ok ? '' : detail}`); };
@@ -40,7 +41,7 @@ const db = await connectDb();
 const engine = new QueryEngine(db);
 const ex = new Extractor(engine);
 const run = (t: string, a: unknown) => TOOL_BY_NAME.get(t)!.execute(a, { engine, db });
-const direct = (c: string, q: object): Promise<number> => db.collection(c).countDocuments(q);
+const direct = async (c: string, q: object): Promise<number> => db.collection(c).countDocuments(await live(engine, c, q));
 
 // ---------- hints read from the question (given to the model; never used to route) ----------
 const hintCases: [string, string[]][] = [

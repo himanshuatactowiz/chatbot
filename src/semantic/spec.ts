@@ -35,8 +35,8 @@ export type QuerySpec = z.infer<typeof QuerySpecSchema>;
 
 /** What the understand step returns: a query, or another way to answer. */
 export const PlanSchema = z.object({
-  kind: z.enum(['query', 'person', 'hierarchy', 'kpi', 'text_lookup', 'clarify', 'out_of_scope']).describe(
-    'query = numbers/lists from the data; person = everything about one person; hierarchy = who reports to whom; kpi = monthly team-lead targets vs actual; text_lookup = descriptions/explanations/permissions; clarify = the question is ambiguous; out_of_scope = not about this data'),
+  kind: z.enum(['query', 'person', 'hierarchy', 'kpi', 'text_lookup', 'explain', 'clarify', 'out_of_scope']).describe(
+    'query = numbers/lists from the data; person = everything about one person; hierarchy = who reports to whom; kpi = monthly team-lead targets vs actual; text_lookup = descriptions/explanations/permissions; explain = the user asks about or disputes an earlier answer of this conversation (why, how it was counted, it differs from the dashboard/another number); clarify = the question is ambiguous; out_of_scope = not about this data'),
   spec: QuerySpecSchema.optional(),
   person: z.string().optional().describe('for person/hierarchy: the name as the user wrote it'),
   month: z.string().optional().describe('for kpi: YYYY-MM'),

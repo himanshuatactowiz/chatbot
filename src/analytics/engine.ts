@@ -122,6 +122,7 @@ const FIELD_SYNONYMS: Record<string, string | string[]> = {
 const RELATED: Partial<Record<EntityName, EntityName>> = { tasks: 'domains', domains: 'tasks', activity: 'tasks' };
 
 export interface Located { entity: EntityName; name: string; def: FieldDef }
+export interface Orphans { domains: ObjectId[]; domainNames: string[]; qa: ObjectId[] }
 export interface MatchResult {
   match: Document;
   applied: string[];
@@ -153,6 +154,55 @@ export class QueryEngine {
     this.enumCache.clear();
     this.semantic.clear();
     this.userList = undefined; this.userMap = undefined; this.taskMap = undefined;
+    this.orphanCache = undefined;
+  }
+
+  // ---------- data integrity: records whose parent was deleted ----------
+  private orphanCache: Promise<Orphans> | undefined;
+
+  /**
+   * Domains whose task no longer exists (or that have no task), and QA records whose domain no longer exists or is
+   * such an orphan. The application deletes tasks without deleting their domains, so these records linger in the
+   * collections; the app's own screens reach domains through their task and never show them. Every count, list and
+   * breakdown excludes them so numbers match the dashboard. Computed once and cached (cleared on reindex).
+   */
+  orphans(): Promise<Orphans> {
+    this.orphanCache ??= (async () => {
+      const taskIds = await this.db.collection('tasks').distinct('_id');
+      // $nin also matches a missing/null taskId.
+      const domains = (await this.coll('domains').find({ taskId: { $nin: taskIds } }, { projection: { _id: 1, name: 1 } }).toArray());
+      const liveDomainIds = await this.coll('domains').distinct('_id', domains.length ? { _id: { $nin: domains.map((d) => d['_id']) } } : {});
+      const qa = await this.coll('qa').find({ domainId: { $nin: liveDomainIds } }, { projection: { _id: 1 } }).toArray();
+      return {
+        domains: domains.map((d) => d['_id'] as ObjectId),
+        domainNames: domains.map((d) => str(d['name']) ?? '(no name)'),
+        qa: qa.map((q) => q['_id'] as ObjectId),
+      };
+    })();
+    this.orphanCache.catch(() => { this.orphanCache = undefined; });
+    return this.orphanCache;
+  }
+
+  /** Mongo condition that leaves out orphaned records of `entity` (undefined when it has none). */
+  async liveClause(entity: EntityName): Promise<Document | undefined> {
+    const o = await this.orphans();
+    const ids = entity === 'domains' ? o.domains : entity === 'qa' ? o.qa : [];
+    return ids.length ? { _id: { $nin: ids } } : undefined;
+  }
+
+  /** `match` restricted to live records of `entity`. */
+  async live(entity: EntityName, match: Document): Promise<Document> {
+    const c = await this.liveClause(entity);
+    return c ? (Object.keys(match).length ? { $and: [match, c] } : c) : match;
+  }
+
+  /** Plain-language description of the integrity rules currently in effect (for explanations). */
+  async dataRules(): Promise<string[]> {
+    const o = await this.orphans();
+    const rules: string[] = [];
+    if (o.domains.length) rules.push(`${o.domains.length} domain record(s) belong to a task that was deleted (${o.domainNames.slice(0, 5).join(', ')}); they are left out of every count and list, as the app's dashboard does.`);
+    if (o.qa.length) rules.push(`${o.qa.length} QA record(s) belong to a deleted domain or to such an orphaned domain; they are left out too.`);
+    return rules;
   }
 
   // ---------- reference data ----------
@@ -357,6 +407,9 @@ export class QueryEngine {
       clauses.push(clause);
       applied.push(`${loc.name} ${flt.op} ${JSON.stringify(flt.value)}${note ? ` (${note})` : ''}`);
     }
+    // Records whose parent was deleted are not part of the live data (the app's dashboard doesn't count them).
+    const live = await this.liveClause(entity);
+    if (live) clauses.push(live);
     let domainMatch: Document | undefined;
     if (foreignEntity && foreign.length) {
       const sub = await this.buildMatch(foreignEntity, foreign, { cross: false });

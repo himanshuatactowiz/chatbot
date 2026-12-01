@@ -2,10 +2,11 @@ import 'dotenv/config';
 import { QueryEngine } from '../src/analytics/engine.js';
 import { TOOL_BY_NAME } from '../src/analytics/tools.js';
 import { closeDb, connectDb } from '../src/db/client.js';
+import { live } from './live.js';
 
 const db = await connectDb();
 const engine = new QueryEngine(db);
-const expected = await db.collection('domains').countDocuments({ status: 'Terminated' });
+const expected = await db.collection('domains').countDocuments(await live(engine, 'domains', { status: 'Terminated' }));
 let failed = 0;
 const variants: [string, unknown][] = [
   ['canonical', { entity: 'domains', filters: [{ field: 'status', op: 'eq', value: 'Terminated' }] }],

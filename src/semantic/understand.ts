@@ -39,7 +39,8 @@ RULES:
 - Copy stored values exactly as listed in the schema. People go in user fields by name as the user wrote it.
 - Fields of a linked entity use the link name: on domains "task.department"; on tasks "domains.status"; on qa "domain.status".
 - Dates: value is a token (${DATE_TOKENS_HELP}) or op "between" with ["YYYY-MM-DD","YYYY-MM-DD"]. A month without a year means the most recent one.
-- Only add filters the question asks for.
+- Only add filters the question asks for. Words about the application itself ("in the dashboard", "the app shows", "the report says") are not filters; they are filters only when they describe records ("dashboard tasks", "app domains").
+- kind "explain" when the user asks about or disputes an earlier answer: why, how it was calculated, or that the dashboard/another screen shows a different number.
 - kind "clarify" only when the question cannot be understood at all; "out_of_scope" when it is not about this data.`;
 
 /** Similar examples whose entity joins the pruned schema: the best one always, the next two only when close to it. */
@@ -47,11 +48,14 @@ const FOCUS_EXAMPLE_MARGIN = 0.08;
 
 /** Example plans without empty defaults ([] filters/segments/groupBy/fields): same meaning, fewer prompt tokens. */
 export function compactPlan(plan: Plan): unknown {
-  const strip = (o: Record<string, unknown>): Record<string, unknown> =>
-    Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && !(Array.isArray(v) && v.length === 0)));
-  const out = strip(plan as unknown as Record<string, unknown>);
-  if (plan.spec) out['spec'] = strip(plan.spec as unknown as Record<string, unknown>);
-  return out;
+  const strip = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(strip);
+    if (typeof v !== 'object' || v === null) return v;
+    return Object.fromEntries(Object.entries(v)
+      .filter(([, x]) => x !== undefined && !(Array.isArray(x) && x.length === 0))
+      .map(([k, x]) => [k, strip(x)]));
+  };
+  return strip(plan);
 }
 
 export interface UnderstandInput {
@@ -89,7 +93,10 @@ export class Understander {
     const set = new Set<EntityName>();
     const best = similar[0]?.score ?? 0;
     // A weakly similar example used to drag an unrelated entity (all its fields and values) into the prompt.
-    for (const [i, e] of similar.slice(0, 3).entries()) if (e.plan.spec && (i === 0 || e.score >= best - FOCUS_EXAMPLE_MARGIN)) set.add(e.plan.spec.entity);
+    for (const [i, e] of similar.slice(0, 3).entries()) {
+      if (i > 0 && e.score < best - FOCUS_EXAMPLE_MARGIN) continue;
+      if (e.plan.spec) set.add(e.plan.spec.entity);
+    }
     if (ex?.entity) set.add(ex.entity);
     for (const m of ex?.mentions ?? []) set.add(m.entity);
     if (ex?.codes.length) { set.add('tasks'); set.add('domains'); }
