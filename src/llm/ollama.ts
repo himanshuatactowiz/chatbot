@@ -58,16 +58,30 @@ const textOf = (content: unknown): string =>
 /** One non-streaming chat call, timed and recorded under `stage` (tokens, tokens/s, load time). */
 export async function chatInvoke(stage: Stage, cfg: ModelConfig, messages: BaseMessage[], overrides: ChatOverrides = {}, signal?: AbortSignal): Promise<string> {
   const t = performance.now();
+  let res;
   try {
-    const res = await makeChat(cfg, overrides).invoke(messages, signal ? { signal } : {});
-    recordLlm(stage, cfg.chatModel, performance.now() - t, res.response_metadata);
-    return textOf(res.content);
+    res = await makeChat(cfg, overrides).invoke(messages, signal ? { signal } : {});
   } catch (e) {
     if (!sendThink(cfg) || !isThinkError(e)) throw e;
     noThink.add(cfg.chatModel);
     return chatInvoke(stage, cfg, messages, overrides, signal);
   }
+  recordLlm(stage, cfg.chatModel, performance.now() - t, res.response_metadata);
+  const content = textOf(res.content);
+  const reasoning = res.additional_kwargs?.['reasoning_content'];
+  if (content.trim() === '' && typeof reasoning === 'string' && reasoning.trim() !== '') {
+    // A thinking model (Gemma 4, Qwen 3…) spent the whole num_predict budget on hidden reasoning, so the reply is
+    // empty. Ask again once with thinking explicitly off instead of failing (the planner's JSON never arrived).
+    if (cfg.think !== false && !noThink.has(cfg.chatModel)) {
+      return chatInvoke(stage, { ...cfg, think: false }, messages, overrides, signal);
+    }
+    throw new EmptyReplyError(`The model wrote ${String(res.response_metadata?.['eval_count'] ?? 'its')} tokens of hidden reasoning and no answer (done_reason: ${String(res.response_metadata?.['done_reason'] ?? '?')}). It ignores think=false; use a non-thinking model variant or raise numPredict.`);
+  }
+  return content;
 }
+
+/** The model produced only hidden reasoning, no reply text. */
+export class EmptyReplyError extends Error {}
 
 /** Streaming chat call: tokens go to `onToken` as they arrive; returns the full text. */
 export async function chatStream(

@@ -26,7 +26,7 @@ import { TOOL_BY_NAME } from '../analytics/tools.js';
 import { loadConfig } from '../config/loader.js';
 import type { ModelConfig } from '../config/schema.js';
 import { search, type SearchHit } from '../index/store.js';
-import { chatInvoke, chatStream, embedQuery } from '../llm/ollama.js';
+import { EmptyReplyError, chatInvoke, chatStream, embedQuery } from '../llm/ollama.js';
 import { Metrics, timed, withMetrics, type PerfReport } from '../perf/metrics.js';
 import { SpecCompiler, type SpecResult } from '../semantic/compile.js';
 import { ExampleStore } from '../semantic/examples.js';
@@ -163,6 +163,8 @@ export function buildGraph(deps: GraphDeps) {
       if (s.cfg.routerMode === 'tools' && plan.kind === 'text_lookup') plan = { ...plan, kind: 'clarify', clarification: 'Which numbers or records do you want from the data?' };
       return { plan, attempts: s.attempts + 1, retry: false };
     } catch (e) {
+      // The model returns no text at all: another round would fail the same way (and cost the same time).
+      if (e instanceof EmptyReplyError) return { plan: undefined, attempts: s.attempts + 1, retry: false, toolRuns: [{ tool: 'understand', args: '', error: e.message }] };
       if (!(e instanceof PlanError)) throw e;
       return {
         plan: undefined, attempts: s.attempts + 1, retry: true,
