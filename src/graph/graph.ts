@@ -317,6 +317,9 @@ export interface AskResult {
   /** Store with the turn so follow-ups can build on this answer. */
   meta?: TurnMeta | undefined;
   perf?: PerfReport | undefined;
+  /** Planner tries and the problems that made it retry (for the chat log). */
+  attempts?: number | undefined;
+  problems?: string[] | undefined;
 }
 
 /** Every question, the plan, the queries and the result go to data/query-log.jsonl: wrong answers become test cases. */
@@ -351,5 +354,5 @@ export async function ask(
       records: out.hits.map((h) => h.doc.title), clarify: out.clarify, answer: out.answer.slice(0, 2000), perf,
     });
   }
-  return { answer: out.answer, standalone, route, toolRuns: out.toolRuns, hits: out.hits, clarify: out.clarify, plan: out.plan, envelope: out.envelope, meta: out.meta, perf };
+  return { answer: out.answer, standalone, route, toolRuns: out.toolRuns, hits: out.hits, clarify: out.clarify, plan: out.plan, envelope: out.envelope, meta: out.meta, perf, attempts: out.attempts, problems: out.feedback.map((f) => f.problem) };
 }

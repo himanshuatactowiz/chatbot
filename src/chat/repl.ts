@@ -2,7 +2,9 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { CONFIG_KEYS, CONFIG_PATH, loadConfig, resetConfig, setConfigValue } from '../config/loader.js';
 import { perfSummary } from '../perf/metrics.js';
-import { ask, type Turn, type buildGraph } from '../graph/graph.js';
+import { randomUUID } from 'node:crypto';
+import { ask, type AskResult, type Turn, type buildGraph } from '../graph/graph.js';
+import { ChatLog } from '../server/chatlog.js';
 
 const HELP = `Commands:
   /config                 show current model settings (live, re-read from ${CONFIG_PATH})
@@ -19,6 +21,8 @@ export interface ReplHooks {
 
 export async function runRepl(graph: ReturnType<typeof buildGraph>, hooks: ReplHooks): Promise<void> {
   const rl = createInterface({ input: stdin, output: stdout });
+  const chatLog = new ChatLog();
+  const chatId = randomUUID(); // one log file per CLI session
   let turns: Turn[] = []; // conversation memory for follow-ups ("and On-Hold?", "why?")
   console.log(`\nAsk anything about tasks, domains, people, QA… (type /help for commands)\n`);
   try {
@@ -31,9 +35,11 @@ export async function runRepl(graph: ReturnType<typeof buildGraph>, hooks: ReplH
 
       const started = Date.now();
       let status = '';
+      let res: AskResult | undefined;
+      let failure: unknown;
       try {
         process.stdout.write('bot> ');
-        const res = await ask(graph, line, {
+        res = await ask(graph, line, {
           onToken: (t) => process.stdout.write(t),
           onStatus: (m) => { status = m; process.stdout.write(`\r\x1b[2Kbot> \x1b[90m(${m})\x1b[0m\r\x1b[2Kbot> `); },
         }, turns);
@@ -43,9 +49,11 @@ export async function runRepl(graph: ReturnType<typeof buildGraph>, hooks: ReplH
         if (cfg.showSources) printSources(res);
         console.log(`\x1b[90m[${res.route}, ${((Date.now() - started) / 1000).toFixed(1)}s, model ${cfg.chatModel}, temp ${cfg.temperature}]${res.perf ? `\n[${perfSummary(res.perf)}]` : ''}\x1b[0m\n`);
       } catch (e) {
+        failure = e;
         process.stdout.write('\n');
         console.error(`Error${status ? ` while ${status}` : ''}: ${e instanceof Error ? e.message : String(e)}\n`);
       }
+      chatLog.write(chatId, { question: line, result: res, error: failure, seconds: Math.round((Date.now() - started) / 100) / 10, model: loadConfig().chatModel }, 'cli');
     }
   } finally {
     rl.close();

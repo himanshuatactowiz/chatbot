@@ -31,3 +31,6 @@ coverage/
 Thumbs.db
 .vscode/
 .idea/
+
+# Per-chat logs
+logs/

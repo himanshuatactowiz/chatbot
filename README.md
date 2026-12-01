@@ -91,6 +91,14 @@ MONGO_DB=ACT-TaskManagement
 
 `.env` is git-ignored. Do not commit it.
 
+Optional `.env` settings (restart the server after changing them):
+
+| Variable | What it does | Default |
+|---|---|---|
+| `SHOW_DEBUG` | Show developer details in the web UI: "Query used", "Interpreted as" / notes, sources, the model and timing line, and the settings drawer (its `/api/config` and `/api/reindex` endpoints return 403 while this is off) | `false` |
+| `CHAT_LOG` | Write every chat to its own file, `logs/chats/<date>/<time>_<chat id>.log`. Each question is logged with its time, plan, queries, errors, answer and timings | `true` |
+| `CHAT_LOG_DIR` | Where the chat logs go | `logs/chats` |
+
 ## Run
 
 ```powershell

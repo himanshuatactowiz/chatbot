@@ -7,7 +7,7 @@ interface ChatEvents {
     tools: { tool: string; args: unknown; output?: unknown; error?: string }[];
     records: { type: string; title: string; score: number }[];
   };
-  done: { seconds: number; model: string; temperature: number; aborted: boolean; perf?: string };
+  done: { seconds: number; model?: string; temperature?: number; aborted: boolean; perf?: string };
   envelope: Envelope;
   error: { message: string };
 }
@@ -230,7 +230,8 @@ async function send(text: string): Promise<void> {
         const m = d as ChatEvents['done'];
         const meta = document.createElement('div');
         meta.className = 'meta';
-        meta.textContent = `${m.aborted ? 'stopped · ' : ''}${m.seconds}s · ${m.model} · temp ${m.temperature}`;
+        // Model / temperature / per-step timings arrive only with SHOW_DEBUG=true.
+        meta.textContent = `${m.aborted ? 'stopped · ' : ''}${m.seconds}s${m.model ? ` · ${m.model} · temp ${m.temperature ?? ''}` : ''}`;
         if (m.perf) meta.title = m.perf; // hover the timing line for the per-step breakdown
         bubble.append(meta);
       } else if (ev.event === 'error') {
@@ -418,8 +419,10 @@ async function health(): Promise<void> {
   const dot = $<HTMLElement>('health');
   const text = $<HTMLElement>('healthText');
   try {
-    const h = (await (await fetch('/api/health')).json()) as { ok: boolean; problems: string[]; index: { docs: number }; chatModel: string; reindexing: boolean };
+    const h = (await (await fetch('/api/health')).json()) as { ok: boolean; problems: string[]; index: { docs: number }; chatModel: string; reindexing: boolean; debug?: boolean };
     dot.className = `dot ${h.ok ? 'ok' : 'bad'}`;
+    $('settingsBtn').hidden = !h.debug; // developer settings only with SHOW_DEBUG=true
+    if (!h.debug) { text.textContent = h.ok ? 'Online' : 'Not ready'; text.title = ''; return; }
     text.textContent = h.ok ? `${h.chatModel} · ${h.index.docs.toLocaleString()} records${h.reindexing ? ' · syncing…' : ''}` : (h.problems[0] ?? 'Not ready');
     text.title = h.problems.join('\n');
   } catch {

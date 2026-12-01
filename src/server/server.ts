@@ -8,6 +8,15 @@ import { perfSummary } from '../perf/metrics.js';
 import { ask, type buildGraph } from '../graph/graph.js';
 import { checkOllama } from '../llm/ollama.js';
 import { Queue, Sessions } from './sessions.js';
+import { ChatLog } from './chatlog.js';
+import type { AskResult } from '../graph/graph.js';
+import type { Envelope } from '../answer/envelope.js';
+
+/**
+ * SHOW_DEBUG=true in .env shows developer details in the web UI: the query used, interpretation and notes, sources,
+ * model / timing line and the settings drawer. Off by default, so end users only see the answer.
+ */
+export const showDebug = (): boolean => /^(1|true|on|yes)$/i.test(process.env['SHOW_DEBUG'] ?? '');
 
 const PUBLIC_DIR = resolve(process.cwd(), 'public');
 const STATIC: Record<string, { file: string; type: string }> = {
@@ -51,6 +60,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 export function startServer(deps: ServerDeps, host: string, port: number): Promise<Server> {
   const sessions = new Sessions();
   const queue = new Queue();
+  const chatLog = new ChatLog();
   let reindexing = false;
 
   const server = createServer((req, res) => {
@@ -84,8 +94,10 @@ export function startServer(deps: ServerDeps, host: string, port: number): Promi
     if (method === 'GET' && path === '/api/health') {
       const cfg = loadConfig();
       const problems = await checkOllama(cfg);
-      return sendJson(res, 200, { ok: problems.length === 0, problems, index: deps.indexInfo(), chatModel: cfg.chatModel, queued: queue.length, reindexing });
+      return sendJson(res, 200, { ok: problems.length === 0, problems, index: deps.indexInfo(), chatModel: cfg.chatModel, queued: queue.length, reindexing, debug: showDebug() });
     }
+    // Settings and re-index are developer tools: only available with SHOW_DEBUG=true.
+    if ((path === '/api/config' || path === '/api/reindex') && !showDebug()) throw new HttpError(403, 'Developer tools are off (set SHOW_DEBUG=true in .env).');
     if (method === 'GET' && path === '/api/config') return sendJson(res, 200, { config: loadConfig(), keys: CONFIG_KEYS });
     if (method === 'PUT' && path === '/api/config') {
       const body = SetBody.safeParse(await readJson(req));
@@ -96,7 +108,7 @@ export function startServer(deps: ServerDeps, host: string, port: number): Promi
     if (method === 'DELETE' && path === '/api/config') return sendJson(res, 200, { config: resetConfig() });
     if (method === 'POST' && path === '/api/session/clear') {
       const id = z.object({ sessionId: z.string() }).safeParse(await readJson(req));
-      if (id.success) sessions.clear(id.data.sessionId);
+      if (id.success) { sessions.clear(id.data.sessionId); chatLog.end(id.data.sessionId); }
       return sendJson(res, 200, { ok: true });
     }
     if (method === 'POST' && path === '/api/reindex') {
@@ -123,29 +135,37 @@ export function startServer(deps: ServerDeps, host: string, port: number): Promi
 
     if (queue.length > 0) send('status', { text: `waiting for ${queue.length} other question${queue.length > 1 ? 's' : ''}…` });
     const started = Date.now();
+    const debug = showDebug();
+    let result: AskResult | undefined;
+    let failure: unknown;
     try {
       await queue.run(async () => {
         if (abort.signal.aborted) return;
         const cfg = loadConfig();
-        const result = await ask(
+        result = await ask(
           deps.graph, message,
           // Data answers: the typed blocks arrive first (rendered at once), then the summary streams as tokens.
-          { onToken: (t) => send('token', { text: t }), onStatus: (m) => send('status', { text: m }), onEnvelope: (e) => send('envelope', e) },
+          { onToken: (t) => send('token', { text: t }), onStatus: (m) => send('status', { text: m }), onEnvelope: (e) => send('envelope', debug ? e : publicEnvelope(e)) },
           sessions.history(sessionId), abort.signal,
         );
         if (!abort.signal.aborted) sessions.add(sessionId, message, result.answer, result.meta);
-        send('sources', {
+        if (debug) send('sources', {
           route: result.route,
           rewritten: result.standalone !== message ? result.standalone : undefined,
           tools: result.toolRuns.map((r) => ({ tool: r.tool, args: r.args, ...(r.error ? { error: r.error } : { output: r.output }) })),
           records: result.hits.map((h) => ({ type: h.doc.type, title: h.doc.title, score: Math.round(h.score * 100) / 100 })),
         });
-        send('done', { seconds: Math.round((Date.now() - started) / 100) / 10, model: cfg.chatModel, temperature: cfg.temperature, aborted: abort.signal.aborted, ...(result.perf ? { perf: perfSummary(result.perf) } : {}) });
+        const seconds = Math.round((Date.now() - started) / 100) / 10;
+        send('done', debug
+          ? { seconds, model: cfg.chatModel, temperature: cfg.temperature, aborted: abort.signal.aborted, ...(result.perf ? { perf: perfSummary(result.perf) } : {}) }
+          : { seconds, aborted: abort.signal.aborted });
       });
     } catch (e) {
+      failure = e;
       if (!abort.signal.aborted) send('error', { message: friendly(e) });
     } finally {
       res.end();
+      chatLog.write(sessionId, { question: message, result, error: failure, aborted: abort.signal.aborted, seconds: Math.round((Date.now() - started) / 100) / 10, model: loadConfig().chatModel });
     }
   }
 
@@ -155,6 +175,11 @@ export function startServer(deps: ServerDeps, host: string, port: number): Promi
     });
     server.listen(port, host, () => resolveP(server));
   });
+}
+
+/** The envelope without the developer parts (query pipelines, interpretation, notes). */
+function publicEnvelope(e: Envelope): Envelope {
+  return { blocks: e.blocks, interpretation: [], notes: [], queries: [] };
 }
 
 function friendly(e: unknown): string {
