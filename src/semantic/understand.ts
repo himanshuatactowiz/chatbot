@@ -90,9 +90,9 @@ export class Understander {
     const [similar, schema] = await Promise.all([this.examples.similar(cfg, input.question, 5), this.schemaText()]);
     const examples = similar.map((e: Example) => `Q: ${e.q}\nA: ${JSON.stringify(compactPlan(e.plan))}`).join('\n');
     const system = `${RULES}\n\n${schema}\n\nToday is ${ymd(new Date())}.\n\nEXAMPLES (verified):\n${examples}`;
-    // repeatPenalty 1: a repetition penalty works against JSON. 900 tokens: pipelines are longer than flat specs.
+    const isRetry = (input.feedback?.length ?? 0) > 0;
     const raw = await chatInvoke('understand', cfg, [new SystemMessage(system), new HumanMessage(this.humanPrompt(input))],
-      { temperature: 0, numPredict: 900, repeatPenalty: 1, format: PLAN_JSON_SCHEMA }, input.signal);
+      { temperature: isRetry ? 0.1 : 0, numPredict: 1500, format: PLAN_JSON_SCHEMA }, input.signal);
     return { plan: parsePlan(raw), examples: similar.map((e) => e.q), raw };
   }
 
@@ -144,7 +144,13 @@ export class Understander {
     if (input.previous) text += `PREVIOUS ANSWER:\n${input.previous}\n\n`;
     text += `Question: ${input.question}`;
     if (notes.length) text += `\nRecognised in the question: ${notes.join('; ')}`;
-    for (const f of input.feedback ?? []) text += `\n\nYour previous plan: ${JSON.stringify(f.plan).slice(0, 2500)}\nProblem: ${f.problem}\nReturn a corrected plan.`;
+    for (const f of input.feedback ?? []) {
+      if (typeof f.plan === 'string') {
+        text += `\n\nProblem: ${f.problem} Write a single, simpler query and return valid JSON.`;
+      } else {
+        text += `\n\nYour previous plan: ${JSON.stringify(f.plan).slice(0, 2500)}\nProblem: ${f.problem}\nReturn a corrected plan.`;
+      }
+    }
     return text;
   }
 }
