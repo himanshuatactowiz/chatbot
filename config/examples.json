@@ -1741,5 +1741,75 @@
         }
       ]
     }
+  },
+  {
+    "q": "how many tasks are not completed yet",
+    "plan": {
+      "route": "data",
+      "present": { "kind": "number" },
+      "queries": [
+        {
+          "purpose": "Count of tasks without a completion date",
+          "collection": "tasks",
+          "pipeline": [
+            { "$match": { "completeDate": null } },
+            { "$count": "tasks" }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "q": "which domains are overdue",
+    "plan": {
+      "route": "data",
+      "present": { "kind": "table" },
+      "queries": [
+        {
+          "purpose": "Open domains whose target date has passed, oldest first",
+          "collection": "domains",
+          "pipeline": [
+            { "$match": { "status": { "$nin": ["submitted", "Terminated"] }, "targetDate": { "$lt": { "$now": true }, "$ne": null } } },
+            { "$sort": { "targetDate": 1 } },
+            { "$project": { "_id": 0, "project": "$taskId", "name": 1, "status": 1, "targetDate": 1, "developers": 1 } }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "q": "how many domains are due in the next 7 days",
+    "plan": {
+      "route": "data",
+      "present": { "kind": "number" },
+      "queries": [
+        {
+          "purpose": "Count of open domains with a target date in the next 7 days",
+          "collection": "domains",
+          "pipeline": [
+            { "$match": { "status": { "$nin": ["submitted", "Terminated"] }, "targetDate": { "$inPeriod": "next_7_days" } } },
+            { "$count": "domains" }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "q": "how many tasks are yet due",
+    "plan": {
+      "route": "data",
+      "present": { "kind": "number" },
+      "queries": [
+        {
+          "purpose": "Count of tasks that have at least one open domain with a future target date",
+          "collection": "domains",
+          "pipeline": [
+            { "$match": { "status": { "$nin": ["submitted", "Terminated"] }, "targetDate": { "$gte": { "$now": true } } } },
+            { "$group": { "_id": "$taskId" } },
+            { "$count": "tasks" }
+          ]
+        }
+      ]
+    }
   }
 ]

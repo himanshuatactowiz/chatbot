@@ -1,6 +1,6 @@
 {
   "_collections": {
-    "tasks": "Client projects/requests, one per project code (RD-…, OPS-…). Tasks have NO status: status is per domain.",
+    "tasks": "Client projects/requests, one per project code (RD-…, OPS-…). Tasks have NO status or target/due date: those are per domain on domains.status and domains.targetDate.",
     "domains": "Websites/targets under a task — the main unit of work. Has status, region, platform, developers, dates, counters, and rejectReasons.",
     "users": "Employees: developers, QA, team leads (TL/ATL), managers, sales, admins.",
     "qadatas": "QA review records, one per domain submission, with outcome (null = pending), attempts, QA time, and timeLogs.",
@@ -40,7 +40,8 @@
     "projectCode": "Project code like RD-001 or OPS-001",
     "title": "Task title",
     "taskAssignedDate": "Date the task was assigned",
-    "completeDate": "Completion date (null if not completed yet)"
+    "completeDate": "Completion date (null if not completed yet)",
+    "deliveryEndDate": "Client delivery schedule end date (not task due date)"
   },
   "qadatas": {
     "domainId": "Reviewed domain ID",
