@@ -1,26 +1,105 @@
+import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { ChatOllama, OllamaEmbeddings } from '@langchain/ollama';
 import type { ModelConfig } from '../config/schema.js';
+import { countEmbedding, currentMetrics, recordLlm, type Stage } from '../perf/metrics.js';
 
-/** Chat model built from the *current* config (called per question => parameters are always live). */
-export function makeChat(cfg: ModelConfig, overrides: { temperature?: number; numPredict?: number; format?: Record<string, unknown> | 'json' } = {}): ChatOllama {
-  return new ChatOllama({
+export interface ChatOverrides {
+  temperature?: number;
+  numPredict?: number;
+  repeatPenalty?: number;
+  format?: Record<string, unknown> | 'json';
+}
+
+/**
+ * Every call uses the same num_ctx and keep_alive, so Ollama never reloads the model between steps of a question
+ * (a different num_ctx forces a reload). Sampling options (temperature, num_predict, …) are per request and don't.
+ */
+function chatOptions(cfg: ModelConfig, o: ChatOverrides, withThink: boolean): ConstructorParameters<typeof ChatOllama>[0] {
+  return {
     // Structured output: Ollama constrains generation to this JSON schema, so the reply is always parseable.
-    ...(overrides.format ? { format: overrides.format } : {}),
+    ...(o.format ? { format: o.format } : {}),
     baseUrl: cfg.baseUrl,
     model: cfg.chatModel,
-    temperature: overrides.temperature ?? cfg.temperature,
+    temperature: o.temperature ?? cfg.temperature,
     topP: cfg.topP,
     topK: cfg.topK,
     numCtx: cfg.numCtx,
-    numPredict: overrides.numPredict ?? cfg.numPredict,
-    repeatPenalty: cfg.repeatPenalty,
+    numPredict: o.numPredict ?? cfg.numPredict,
+    repeatPenalty: o.repeatPenalty ?? cfg.repeatPenalty,
     keepAlive: cfg.keepAlive,
     ...(cfg.seed !== undefined ? { seed: cfg.seed } : {}),
-  });
+    ...(withThink && cfg.think !== undefined ? { think: cfg.think } : {}),
+  };
 }
 
+/** Models that rejected the `think` flag: it is not sent to them again (no error on every question). */
+const noThink = new Set<string>();
+const sendThink = (cfg: ModelConfig): boolean => cfg.think !== undefined && !noThink.has(cfg.chatModel);
+const isThinkError = (e: unknown): boolean => e instanceof Error && /think/i.test(e.message);
+
+/** Clients are cached per option set: the config is still read per question, but unchanged settings reuse the client. */
+const chatCache = new Map<string, ChatOllama>();
+export function makeChat(cfg: ModelConfig, overrides: ChatOverrides = {}): ChatOllama {
+  const opts = chatOptions(cfg, overrides, sendThink(cfg));
+  const key = JSON.stringify(opts);
+  let c = chatCache.get(key);
+  if (!c) {
+    if (chatCache.size > 32) chatCache.clear();
+    c = new ChatOllama(opts);
+    chatCache.set(key, c);
+  }
+  return c;
+}
+
+const textOf = (content: unknown): string =>
+  typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map((p) => (typeof p === 'object' && p !== null && 'text' in p && typeof p.text === 'string' ? p.text : '')).join('') : '';
+
+/** One non-streaming chat call, timed and recorded under `stage` (tokens, tokens/s, load time). */
+export async function chatInvoke(stage: Stage, cfg: ModelConfig, messages: BaseMessage[], overrides: ChatOverrides = {}, signal?: AbortSignal): Promise<string> {
+  const t = performance.now();
+  try {
+    const res = await makeChat(cfg, overrides).invoke(messages, signal ? { signal } : {});
+    recordLlm(stage, cfg.chatModel, performance.now() - t, res.response_metadata);
+    return textOf(res.content);
+  } catch (e) {
+    if (!sendThink(cfg) || !isThinkError(e)) throw e;
+    noThink.add(cfg.chatModel);
+    return chatInvoke(stage, cfg, messages, overrides, signal);
+  }
+}
+
+/** Streaming chat call: tokens go to `onToken` as they arrive; returns the full text. */
+export async function chatStream(
+  stage: Stage, cfg: ModelConfig, messages: BaseMessage[], overrides: ChatOverrides = {},
+  onToken?: (t: string) => void, signal?: AbortSignal,
+): Promise<string> {
+  const t = performance.now();
+  let out = '';
+  let meta: Record<string, unknown> | undefined;
+  try {
+    const stream = await makeChat(cfg, overrides).stream(messages, signal ? { signal } : {});
+    for await (const chunk of stream) {
+      const s = textOf(chunk.content);
+      if (s) { out += s; onToken?.(s); }
+      if (chunk.response_metadata && 'eval_count' in chunk.response_metadata) meta = chunk.response_metadata;
+    }
+  } catch (e) {
+    if (out === '' && sendThink(cfg) && isThinkError(e)) { noThink.add(cfg.chatModel); return chatStream(stage, cfg, messages, overrides, onToken, signal); }
+    throw e;
+  }
+  recordLlm(stage, cfg.chatModel, performance.now() - t, meta);
+  return out;
+}
+
+// ------------------------------------------------------------------ embeddings
+
+const embedCache = new Map<string, OllamaEmbeddings>();
 export function makeEmbeddings(cfg: ModelConfig): OllamaEmbeddings {
-  return new OllamaEmbeddings({ baseUrl: cfg.baseUrl, model: cfg.embedModel, keepAlive: cfg.keepAlive });
+  const key = `${cfg.baseUrl}|${cfg.embedModel}|${cfg.keepAlive}`;
+  let e = embedCache.get(key);
+  if (!e) { e = new OllamaEmbeddings({ baseUrl: cfg.baseUrl, model: cfg.embedModel, keepAlive: cfg.keepAlive }); embedCache.set(key, e); }
+  return e;
 }
 
 const isNomic = (cfg: ModelConfig): boolean => cfg.embedModel.toLowerCase().includes('nomic');
@@ -34,23 +113,52 @@ function l2(v: number[]): number[] {
 }
 
 export async function embedDocuments(cfg: ModelConfig, texts: string[]): Promise<number[][]> {
+  if (!texts.length) return [];
   const prefix = isNomic(cfg) ? 'search_document: ' : '';
-  const vecs = await makeEmbeddings(cfg).embedDocuments(texts.map((t) => prefix + t.slice(0, MAX_EMBED_CHARS)));
+  const t = performance.now();
+  const vecs = await makeEmbeddings(cfg).embedDocuments(texts.map((x) => prefix + x.slice(0, MAX_EMBED_CHARS)));
+  countEmbedding(false);
+  currentMetrics()?.add('embedding', performance.now() - t);
   return vecs.map(l2);
 }
 
+/**
+ * Query embeddings are cached (LRU, keyed by model + text) and concurrent requests for the same text share one
+ * call. One question is embedded several times otherwise: example similarity, every self-correction round,
+ * vector retrieval, and value/field matching all embed the same strings.
+ */
+const QUERY_CACHE_MAX = 1000;
+const queryCache = new Map<string, Promise<number[]>>();
+
 export async function embedQuery(cfg: ModelConfig, text: string): Promise<number[]> {
   const prefix = isNomic(cfg) ? 'search_query: ' : '';
-  return l2(await makeEmbeddings(cfg).embedQuery(prefix + text));
+  const key = `${cfg.baseUrl}|${cfg.embedModel}|${prefix}${text}`;
+  const hit = queryCache.get(key);
+  if (hit) {
+    countEmbedding(true);
+    queryCache.delete(key); queryCache.set(key, hit); // refresh LRU position
+    return hit;
+  }
+  const p = (async () => {
+    const t = performance.now();
+    const v = l2(await makeEmbeddings(cfg).embedQuery(prefix + text.slice(0, MAX_EMBED_CHARS)));
+    currentMetrics()?.add('embedding', performance.now() - t);
+    return v;
+  })();
+  countEmbedding(false);
+  queryCache.set(key, p);
+  p.catch(() => queryCache.delete(key)); // never cache a failure
+  if (queryCache.size > QUERY_CACHE_MAX) queryCache.delete(queryCache.keys().next().value as string);
+  return p;
 }
 
-/** Loads the chat model into memory so the first real question doesn't pay the cold-start cost. */
+/** Loads the chat and embedding models into memory (in parallel) so the first question doesn't pay the cold start. */
 export async function warmUp(cfg: ModelConfig): Promise<void> {
-  try {
-    await makeChat(cfg, { numPredict: 1, temperature: 0 }).invoke('hi');
-  } catch {
-    /* best effort */
-  }
+  await Promise.allSettled([
+    // Same num_ctx as real questions, so this load is the one they reuse.
+    chatInvoke('answer', cfg, [new HumanMessage('hi')], { numPredict: 1, temperature: 0 }),
+    makeEmbeddings(cfg).embedQuery('warm up'),
+  ]);
 }
 
 /** Friendly pre-flight: is Ollama up and are both models pulled? Returns a list of problems (empty = OK). */

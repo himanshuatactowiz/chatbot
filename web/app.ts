@@ -7,7 +7,7 @@ interface ChatEvents {
     tools: { tool: string; args: unknown; output?: unknown; error?: string }[];
     records: { type: string; title: string; score: number }[];
   };
-  done: { seconds: number; model: string; temperature: number; aborted: boolean };
+  done: { seconds: number; model: string; temperature: number; aborted: boolean; perf?: string };
   error: { message: string };
 }
 
@@ -216,6 +216,7 @@ async function send(text: string): Promise<void> {
         const meta = document.createElement('div');
         meta.className = 'meta';
         meta.textContent = `${m.aborted ? 'stopped · ' : ''}${m.seconds}s · ${m.model} · temp ${m.temperature}`;
+        if (m.perf) meta.title = m.perf; // hover the timing line for the per-step breakdown
         bubble.append(meta);
       } else if (ev.event === 'error') {
         throw new Error((d as ChatEvents['error']).message);
@@ -331,7 +332,7 @@ async function putConfig(key: string, value: string): Promise<boolean> {
 
 const GROUPS: [string, string[]][] = [
   ['Model', ['chatModel', 'embedModel', 'baseUrl', 'keepAlive']],
-  ['Generation', ['temperature', 'topP', 'topK', 'repeatPenalty', 'numCtx', 'numPredict', 'seed']],
+  ['Generation', ['temperature', 'topP', 'topK', 'repeatPenalty', 'numCtx', 'numPredict', 'seed', 'think']],
   ['Answers', ['routerMode', 'answerMode', 'retrievalTopK', 'minScore', 'maxContextChars', 'maxToolIterations', 'showSources', 'systemPrompt']],
 ];
 const WIDE = new Set(['chatModel', 'embedModel', 'baseUrl', 'systemPrompt']);

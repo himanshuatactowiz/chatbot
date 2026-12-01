@@ -15,7 +15,8 @@ export interface SyncResult {
   reused: number;
 }
 
-const BATCH = 24;
+/** Texts per /api/embed request. Larger batches amortise HTTP + scheduling overhead (nomic-embed-text is small). */
+const BATCH = 64;
 
 /**
  * Incremental sync: rebuild text docs from Mongo, compare content hashes with the stored index and

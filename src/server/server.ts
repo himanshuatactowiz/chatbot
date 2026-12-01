@@ -4,6 +4,7 @@ import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { z } from 'zod';
 import { CONFIG_KEYS, loadConfig, resetConfig, setConfigValue } from '../config/loader.js';
+import { perfSummary } from '../perf/metrics.js';
 import { ask, type buildGraph } from '../graph/graph.js';
 import { checkOllama } from '../llm/ollama.js';
 import { Queue, Sessions } from './sessions.js';
@@ -138,7 +139,7 @@ export function startServer(deps: ServerDeps, host: string, port: number): Promi
           tools: result.toolRuns.map((r) => ({ tool: r.tool, args: r.args, ...(r.error ? { error: r.error } : { output: r.output }) })),
           records: result.hits.map((h) => ({ type: h.doc.type, title: h.doc.title, score: Math.round(h.score * 100) / 100 })),
         });
-        send('done', { seconds: Math.round((Date.now() - started) / 100) / 10, model: cfg.chatModel, temperature: cfg.temperature, aborted: abort.signal.aborted });
+        send('done', { seconds: Math.round((Date.now() - started) / 100) / 10, model: cfg.chatModel, temperature: cfg.temperature, aborted: abort.signal.aborted, ...(result.perf ? { perf: perfSummary(result.perf) } : {}) });
       });
     } catch (e) {
       if (!abort.signal.aborted) send('error', { message: friendly(e) });

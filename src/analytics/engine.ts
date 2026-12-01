@@ -135,7 +135,7 @@ const loose = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const stem = (s: string): string => { const l = loose(s); return l.length > 3 && l.endsWith('s') ? l.slice(0, -1) : l; };
 
 export class QueryEngine {
-  private enumCache = new Map<string, string[]>();
+  private enumCache = new Map<string, Promise<string[]>>();
   private userList: { id: ObjectId; name: string }[] | undefined;
   private userMap: Map<string, string> | undefined;
   private taskMap: Map<string, string> | undefined;
@@ -156,13 +156,18 @@ export class QueryEngine {
   }
 
   // ---------- reference data ----------
+  private usersLoading: Promise<{ id: ObjectId; name: string }[]> | undefined;
   async users(): Promise<{ id: ObjectId; name: string }[]> {
-    if (!this.userList) {
+    if (this.userList) return this.userList;
+    // Concurrent first callers share one query.
+    this.usersLoading ??= (async () => {
       const rows = await this.db.collection('users').find({}, { projection: { name: 1 } }).toArray();
-      this.userList = rows.flatMap((r) => (typeof r['name'] === 'string' ? [{ id: r['_id'] as ObjectId, name: r['name'] }] : []));
-      this.userMap = new Map(this.userList.map((u) => [u.id.toHexString(), u.name]));
-    }
-    return this.userList;
+      const list = rows.flatMap((r) => (typeof r['name'] === 'string' ? [{ id: r['_id'] as ObjectId, name: r['name'] }] : []));
+      this.userList = list;
+      this.userMap = new Map(list.map((u) => [u.id.toHexString(), u.name]));
+      return list;
+    })().finally(() => { this.usersLoading = undefined; });
+    return this.usersLoading;
   }
   async userName(id: unknown): Promise<string> {
     await this.users();
@@ -207,11 +212,13 @@ export class QueryEngine {
 
   async enumValues(entity: EntityName, field: FieldDef): Promise<string[]> {
     const key = `${entity}.${field.path}`;
+    // The promise is cached, so concurrent first requests for the same field share one distinct() call.
     let vals = this.enumCache.get(key);
     if (!vals) {
-      const raw = await this.db.collection((CATALOG[entity] as EntityDef).collection).distinct(field.path);
-      vals = raw.filter((v): v is string => typeof v === 'string' && v.trim() !== '');
+      vals = this.db.collection((CATALOG[entity] as EntityDef).collection).distinct(field.path)
+        .then((raw) => raw.filter((v): v is string => typeof v === 'string' && v.trim() !== ''));
       this.enumCache.set(key, vals);
+      vals.catch(() => this.enumCache.delete(key));
     }
     return vals;
   }

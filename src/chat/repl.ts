@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { CONFIG_KEYS, CONFIG_PATH, loadConfig, resetConfig, setConfigValue } from '../config/loader.js';
+import { perfSummary } from '../perf/metrics.js';
 import { ask, type buildGraph } from '../graph/graph.js';
 
 const HELP = `Commands:
@@ -38,7 +39,7 @@ export async function runRepl(graph: ReturnType<typeof buildGraph>, hooks: ReplH
         process.stdout.write('\n');
         const cfg = loadConfig();
         if (cfg.showSources) printSources(res);
-        console.log(`\x1b[90m[${res.route}, ${((Date.now() - started) / 1000).toFixed(1)}s, model ${cfg.chatModel}, temp ${cfg.temperature}]\x1b[0m\n`);
+        console.log(`\x1b[90m[${res.route}, ${((Date.now() - started) / 1000).toFixed(1)}s, model ${cfg.chatModel}, temp ${cfg.temperature}]${res.perf ? `\n[${perfSummary(res.perf)}]` : ''}\x1b[0m\n`);
       } catch (e) {
         process.stdout.write('\n');
         console.error(`Error${status ? ` while ${status}` : ''}: ${e instanceof Error ? e.message : String(e)}\n`);

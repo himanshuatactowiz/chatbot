@@ -6,6 +6,8 @@ import { closeDb, connectDb } from './db/client.js';
 import { syncIndex, type SyncResult } from './index/sync.js';
 import { buildGraph } from './graph/graph.js';
 import { checkOllama, warmUp } from './llm/ollama.js';
+import { prepareSearch } from './index/store.js';
+import { ExampleStore } from './semantic/examples.js';
 import { lanAddresses, startServer } from './server/server.js';
 import type { StoredDoc } from './types.js';
 
@@ -36,13 +38,15 @@ async function main(): Promise<void> {
     const r: SyncResult = await syncIndex(db, loadConfig(), { force: forceRebuild, log: (m) => console.log('  ' + m) });
     docs = r.index.docs;
     builtAt = r.index.builtAt;
+    prepareSearch(docs); // pack vectors once, not on the first question
     engine.clearCaches();
     console.log(`Index ready: ${r.total} docs (+${r.added} new, ~${r.updated} updated, -${r.removed} removed, ${r.reused} unchanged) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
   };
   await sync(force);
-  console.log('Loading the chat model into memory…');
+  console.log('Loading the models into memory…');
   const warm = Date.now();
-  await warmUp(loadConfig());
+  // Chat + embedding model load and example vectors (cached on disk) in parallel.
+  await Promise.all([warmUp(loadConfig()), new ExampleStore().warm(loadConfig())]);
   console.log(`  model ready in ${((Date.now() - warm) / 1000).toFixed(1)}s`);
 
   const graph = buildGraph({ db, engine, getDocs: () => docs });

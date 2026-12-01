@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const ModelConfigSchema = z.object({
   baseUrl: z.string().url().default('http://localhost:11434'),
-  chatModel: z.string().min(1).default('qwen2.5:7b-instruct'),
+  chatModel: z.string().min(1).default('gemma4:31b'),
   embedModel: z.string().min(1).default('nomic-embed-text'),
   temperature: z.number().min(0).max(2).default(0.2),
   topP: z.number().min(0).max(1).default(0.9),
@@ -11,7 +11,13 @@ export const ModelConfigSchema = z.object({
   numPredict: z.number().int().min(-1).max(32768).default(768),
   repeatPenalty: z.number().min(0.5).max(2).default(1.1),
   seed: z.number().int().optional(),
-  keepAlive: z.string().default('30m'),
+  keepAlive: z.string().default('24h'),
+  /**
+   * Thinking mode for models that support it (Gemma 4, Qwen 3…). Off by default: the planner is constrained to a
+   * JSON schema and already gets the rules, values and verified examples, so hidden reasoning tokens mostly add
+   * latency. Unset = don't send the flag (model default). If the model doesn't support it, the flag is dropped.
+   */
+  think: z.boolean().optional(),
   routerMode: z.enum(['auto', 'rag', 'tools']).default('auto'),
   /** template = format exact tool results directly (fast, no 2nd model call); llm = let the model phrase them. */
   answerMode: z.enum(['template', 'llm']).default('template'),

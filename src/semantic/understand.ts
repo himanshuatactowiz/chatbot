@@ -7,48 +7,89 @@
  *  - similar verified examples (dynamic few-shot, examples.ts)
  *  - business definitions (segments, metrics) and today's date
  * Repair rounds add the previous plan and the error/feedback so the model can fix it.
+ *
+ * Order matters for speed: the fixed rules come first so consecutive calls share a prompt prefix that Ollama does
+ * not re-evaluate (KV-cache reuse); per-question parts (examples, question, feedback) come last.
  */
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { z } from 'zod';
 import type { QueryEngine } from '../analytics/engine.js';
 import type { Extracted } from '../analytics/extract.js';
 import type { ModelConfig } from '../config/schema.js';
-import { makeChat } from '../llm/ollama.js';
+import { chatInvoke } from '../llm/ollama.js';
 import { DATE_TOKENS_HELP, ymd } from './dates.js';
-import type { Example, ExampleStore } from './examples.js';
+import type { Example, ExampleStore, ScoredExample } from './examples.js';
 import { ENTITIES, ENTITY_NAMES, describeDefinitions, describeModel, fieldsOf, type EntityName } from './model.js';
 import { PlanSchema, type Plan } from './spec.js';
 
 const PLAN_JSON_SCHEMA = z.toJSONSchema(PlanSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
+
+/**
+ * Fixed part of the planner prompt. It comes FIRST so it is a byte-identical prefix on every call: Ollama keeps the
+ * KV cache of the previous request and only evaluates tokens after the common prefix, so on a 31B model the rules
+ * are processed once, not once per question / self-correction round.
+ */
+const STATIC_PROMPT = `You translate questions about an internal task-management database into a JSON plan. Never answer from memory: the plan is run on the database.
+
+RULES:
+- kind "query" for anything about counts, lists, breakdowns, top/most, totals, averages, rates.
+- mode: count = how many; list = show/list/which/give records; group = per/by/each/most/top/least; value = one total/average/rate.
+- "which X has the most Y" = group by X, sort {"by":"value","dir":"desc"}, limit 1.
+- Use segments for business terms (overdue/late, under development/in progress, open, completed task, delayed at least once).
+- Copy stored values exactly as listed in the schema. People go in user fields by name as the user wrote it.
+- Fields of a linked entity use the link name: on domains "task.department"; on tasks "domains.status"; on qa "domain.status".
+- Dates: value is a token (${DATE_TOKENS_HELP}) or op "between" with ["YYYY-MM-DD","YYYY-MM-DD"]. A month without a year means the most recent one.
+- Only add filters the question asks for.
+- kind "clarify" only when the question cannot be understood at all; "out_of_scope" when it is not about this data.`;
+
+/** Similar examples whose entity joins the pruned schema: the best one always, the next two only when close to it. */
+const FOCUS_EXAMPLE_MARGIN = 0.08;
+
+/** Example plans without empty defaults ([] filters/segments/groupBy/fields): same meaning, fewer prompt tokens. */
+export function compactPlan(plan: Plan): unknown {
+  const strip = (o: Record<string, unknown>): Record<string, unknown> =>
+    Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && !(Array.isArray(v) && v.length === 0)));
+  const out = strip(plan as unknown as Record<string, unknown>);
+  if (plan.spec) out['spec'] = strip(plan.spec as unknown as Record<string, unknown>);
+  return out;
+}
 
 export interface UnderstandInput {
   question: string;
   extracted?: Extracted | undefined;
   /** Previous attempt and what was wrong with it (repair round). */
   feedback?: { plan: unknown; problem: string }[];
+  signal?: AbortSignal | undefined;
 }
 
 export interface Understood { plan: Plan; examples: string[]; focus: EntityName[]; raw: string }
 
 export class Understander {
-  constructor(private readonly engine: QueryEngine, private readonly examples: ExampleStore) {}
+  /** Schema + definitions text per (focus, value hints); cleared with the engine's caches (reindex). */
+  private readonly schemaText = new Map<string, string>();
+
+  constructor(private readonly engine: QueryEngine, private readonly examples: ExampleStore) {
+    engine.onClear(() => this.schemaText.clear());
+  }
 
   async understand(cfg: ModelConfig, input: UnderstandInput): Promise<Understood> {
-    const similar = await this.examples.similar(cfg, input.question, 5);
+    const similar = await this.examples.similarScored(cfg, input.question, 5);
     const focus = this.focus(similar, input.extracted);
     const system = await this.systemPrompt(focus, similar, input.extracted);
     const human = this.humanPrompt(input);
-    const chat = makeChat(cfg, { temperature: 0, numPredict: 500, format: PLAN_JSON_SCHEMA });
-    const res = await chat.invoke([new SystemMessage(system), new HumanMessage(human)]);
-    const raw = typeof res.content === 'string' ? res.content : res.content.map((p) => ('text' in p ? String(p.text) : '')).join('');
+    // repeatPenalty 1: a repetition penalty works against JSON (braces, quotes and keys repeat by design).
+    const raw = await chatInvoke('understand', cfg, [new SystemMessage(system), new HumanMessage(human)],
+      { temperature: 0, numPredict: 500, repeatPenalty: 1, format: PLAN_JSON_SCHEMA }, input.signal);
     const plan = parsePlan(raw);
     return { plan, examples: similar.map((e) => e.q), focus, raw };
   }
 
-  /** Schema pruning: entities from similar examples + recognised values + entity words, plus tasks<->domains. */
-  private focus(similar: Example[], ex: Extracted | undefined): EntityName[] {
+  /** Schema pruning: entities from similar examples + recognised values + entity words, plus linked entities. */
+  private focus(similar: ScoredExample[], ex: Extracted | undefined): EntityName[] {
     const set = new Set<EntityName>();
-    for (const e of similar.slice(0, 3)) if (e.plan.spec) set.add(e.plan.spec.entity);
+    const best = similar[0]?.score ?? 0;
+    // A weakly similar example used to drag an unrelated entity (all its fields and values) into the prompt.
+    for (const [i, e] of similar.slice(0, 3).entries()) if (e.plan.spec && (i === 0 || e.score >= best - FOCUS_EXAMPLE_MARGIN)) set.add(e.plan.spec.entity);
     if (ex?.entity) set.add(ex.entity);
     for (const m of ex?.mentions ?? []) set.add(m.entity);
     if (ex?.codes.length) { set.add('tasks'); set.add('domains'); }
@@ -61,42 +102,36 @@ export class Understander {
   /** Real values for small enum fields of the focus entities (large ones, like Region, only when mentioned). */
   private async valueHints(focus: EntityName[], ex: Extracted | undefined): Promise<Record<string, string[]>> {
     const hints: Record<string, string[]> = {};
-    for (const e of focus) {
-      for (const [name, def] of Object.entries(fieldsOf(e))) {
-        if (def.kind !== 'enum') continue;
-        const vals = await this.engine.enumValues(e, def);
-        if (vals.length <= 15) hints[`${e}.${name}`] = vals;
-        else {
-          const said = (ex?.mentions ?? []).filter((m) => m.entity === e && m.field === name).map((m) => m.text);
-          if (said.length) hints[`${e}.${name}`] = said;
-        }
+    const jobs = focus.flatMap((e) => Object.entries(fieldsOf(e)).filter(([, def]) => def.kind === 'enum').map(([name, def]) => ({ e, name, def })));
+    // distinct() per field is cached by the engine; a cold start loads them in parallel instead of one by one.
+    const values = await Promise.all(jobs.map((j) => this.engine.enumValues(j.e, j.def)));
+    jobs.forEach(({ e, name }, i) => {
+      const vals = values[i] as string[];
+      if (vals.length <= 15) hints[`${e}.${name}`] = vals;
+      else {
+        const said = (ex?.mentions ?? []).filter((m) => m.entity === e && m.field === name).map((m) => m.text);
+        if (said.length) hints[`${e}.${name}`] = said;
       }
-    }
+    });
     return hints;
   }
 
   private async systemPrompt(focus: EntityName[], similar: Example[], ex: Extracted | undefined): Promise<string> {
     const hints = await this.valueHints(focus, ex);
-    const examples = similar.map((e) => `Q: ${e.q}\nA: ${JSON.stringify(e.plan)}`).join('\n');
-    return `You translate questions about an internal task-management database into a JSON plan. Never answer from memory: the plan is run on the database.
+    const key = JSON.stringify([focus, hints]);
+    let schema = this.schemaText.get(key);
+    if (!schema) {
+      schema = `SCHEMA (only these entities, fields and links exist):\n${describeModel(focus, hints)}\n\nDEFINITIONS:\n${describeDefinitions(focus)}`;
+      if (this.schemaText.size > 200) this.schemaText.clear();
+      this.schemaText.set(key, schema);
+    }
+    const examples = similar.map((e) => `Q: ${e.q}\nA: ${JSON.stringify(compactPlan(e.plan))}`).join('\n');
+    // Most stable first (rules), then today's date, the pruned schema, and the per-question examples last.
+    return `${STATIC_PROMPT}
+
 Today is ${ymd(new Date())}.
 
-SCHEMA (only these entities, fields and links exist):
-${describeModel(focus, hints)}
-
-DEFINITIONS:
-${describeDefinitions(focus)}
-
-RULES:
-- kind "query" for anything about counts, lists, breakdowns, top/most, totals, averages, rates.
-- mode: count = how many; list = show/list/which/give records; group = per/by/each/most/top/least; value = one total/average/rate.
-- "which X has the most Y" = group by X, sort {"by":"value","dir":"desc"}, limit 1.
-- Use segments for business terms (overdue/late, under development/in progress, open, completed task, delayed at least once).
-- Copy stored values exactly as listed above. People go in user fields by name as the user wrote it.
-- Fields of a linked entity use the link name: on domains "task.department"; on tasks "domains.status"; on qa "domain.status".
-- Dates: value is a token (${DATE_TOKENS_HELP}) or op "between" with ["YYYY-MM-DD","YYYY-MM-DD"]. A month without a year means the most recent one.
-- Only add filters the question asks for.
-- kind "clarify" only when the question cannot be understood at all; "out_of_scope" when it is not about this data.
+${schema}
 
 EXAMPLES (verified):
 ${examples}`;

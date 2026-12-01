@@ -45,13 +45,12 @@ answer = generic table/number + "Interpreted as: …" (how the question was unde
 ### Download the models (one time)
 
 ```powershell
-ollama pull qwen2.5:3b-instruct     # chat model, about 1.9 GB (default, fast on CPU)
+ollama pull gemma4:31b             # chat model (default; ~20 GB, needs a 32 GB+ Mac / GPU)
 ollama pull nomic-embed-text        # embeddings, about 274 MB
 ollama list                         # both must appear
 ```
 
-Even faster, with weaker query planning: `ollama pull qwen2.5:1.5b-instruct`, then set `chatModel` to it in the web Settings drawer or `config/model.json`.
-For better quality on a stronger machine: `ollama pull qwen2.5:7b-instruct` (roughly 25 s per question on CPU only).
+On a CPU-only machine use a small model instead, e.g. `ollama pull qwen2.5:7b-instruct`, then set `chatModel` to it in the web Settings drawer or `config/model.json`.
 
 ## Setup
 
@@ -117,27 +116,118 @@ Edit `config/model.json` or use `/set`. Either way it applies to the next questi
 
 | Key | Meaning | Default |
 |---|---|---|
-| `chatModel` | Ollama chat model | `qwen2.5:7b-instruct` |
+| `chatModel` | Ollama chat model | `gemma4:31b` |
 | `embedModel` | Ollama embedding model (changing it rebuilds the index on next start or `/reindex`) | `nomic-embed-text` |
 | `baseUrl` | Ollama URL | `http://localhost:11434` |
 | `temperature` | Randomness (analytics planning is capped at 0.1) | `0.2` |
 | `topP`, `topK` | Sampling limits | `0.9`, `40` |
 | `numCtx` | Context window in tokens | `8192` |
-| `numPredict` | Max tokens in the answer (`-1` = unlimited) | `768` |
-| `repeatPenalty` | Repetition penalty | `1.1` |
+| `numPredict` | Max tokens in the answer (`-1` = unlimited; the planner uses 500, the follow-up rewrite 128) | `512` |
+| `repeatPenalty` | Repetition penalty (not applied to the JSON planner) | `1.05` |
 | `seed` | Fixed seed for repeatable output (`/set seed none` clears it) | unset |
-| `keepAlive` | How long Ollama keeps the model loaded | `30m` |
+| `keepAlive` | How long Ollama keeps the model loaded | `24h` |
+| `think` | Thinking mode for models that support it (`false` = off, faster; unset = model default) | `false` |
 | `routerMode` | `auto`, `rag` (retrieval only) or `tools` (analytics only) | `auto` |
 | `answerMode` | `template` shows exact database results directly (fast, one model call); `llm` has the model phrase them (slower) | `template` |
 | `maxToolIterations` | Retries when a tool call is invalid | `3` |
-| `retrievalTopK` | Records retrieved per question | `8` |
+| `retrievalTopK` | Records retrieved per question | `6` |
 | `minScore` | Minimum similarity for retrieved records | `0.3` |
-| `maxContextChars` | Cap on retrieved text sent to the model | `9000` |
+| `maxContextChars` | Cap on retrieved text sent to the model | `6000` |
 | `showSources` | Show tool calls and records | `false` |
 | `logQueries` | Append each question, tool call and answer to `data/query-log.jsonl` | `true` |
 | `systemPrompt` | Replace the answer prompt | built in |
 
 An invalid value is rejected and the file is left unchanged.
+
+## Performance (Apple Silicon, Gemma 4 31B)
+
+Where the time goes and what keeps it low:
+
+- **Model calls per question:** a standalone analytics question makes exactly one call (the JSON planner). The
+  follow-up rewrite runs only when the message refers back to the conversation ("and On-Hold?", "what about her?")
+  or doesn't name what it is about. Exact results are printed without a second call (`answerMode: template`).
+  Self-correction still runs on errors and suspicious empty results.
+- **Prompt prefix reuse:** the planner prompt starts with a fixed block of rules, so Ollama reuses its KV cache and
+  only evaluates the per-question part. Few-shot plans are sent without empty fields.
+- **Embedding caches:** the question is embedded once (shared by example search, self-correction rounds and
+  retrieval; LRU of 1000 in memory). Example vectors are stored in `data/example-embeddings.json`, keyed by model and
+  question hash: only new or edited examples are embedded, and a different `embedModel` discards the file.
+- **Vector search:** vectors are packed into one `Float32Array` at startup; top-K selection without a full sort.
+- **MongoDB:** one pooled connection (2–16 sockets), value lists and the user list are loaded once (concurrent
+  first loads share a query). A command monitor counts queries per question and flags any non-read command.
+
+### Recommended Ollama server settings (macOS)
+
+```bash
+launchctl setenv OLLAMA_FLASH_ATTENTION 1      # faster attention, less memory
+launchctl setenv OLLAMA_KV_CACHE_TYPE q8_0     # half-size KV cache, negligible quality loss
+launchctl setenv OLLAMA_KEEP_ALIVE 24h         # never unload between questions
+launchctl setenv OLLAMA_NUM_PARALLEL 2         # 2 cache slots: the planner's prompt prefix survives a rewrite/answer call
+launchctl setenv OLLAMA_MAX_LOADED_MODELS 2    # chat + embedding model stay loaded together
+# then quit and reopen the Ollama app
+```
+
+Keep `numCtx` at 8192: planner prompts are ~2–4k tokens and RAG context is capped by `maxContextChars`. A larger
+context costs memory per slot and doesn't help. Changing `numCtx` reloads the model, so keep it the same everywhere.
+
+### Setup and run on the Mac (step by step)
+
+```bash
+# 1. Ollama server settings (once; then quit and reopen the Ollama app)
+launchctl setenv OLLAMA_FLASH_ATTENTION 1
+launchctl setenv OLLAMA_KV_CACHE_TYPE q8_0
+launchctl setenv OLLAMA_KEEP_ALIVE 24h
+launchctl setenv OLLAMA_NUM_PARALLEL 2
+launchctl setenv OLLAMA_MAX_LOADED_MODELS 2
+
+# 2. Models (once)
+ollama pull gemma4:31b
+ollama pull nomic-embed-text
+ollama list                          # both must appear
+
+# 3. Project (once)
+cd ~/chatbot                         # wherever the repo is cloned
+npm install
+cp .env.example .env                 # then fill in MONGO_URI / MONGO_DB
+
+# 4. Check everything
+npm run typecheck
+npx tsx tests/spec.ts                # compiler vs. direct Mongo (no LLM)
+npx tsx tests/verify.ts              # builders and tools vs. live DB (no LLM)
+npx tsx tests/extract.ts             # grounding / date parsing (no LLM)
+npx tsx tests/golden.ts              # full chain with gemma4:31b (needs Ollama)
+
+# 5. Run
+npm start                            # web UI at http://localhost:47831
+npm run cli                          # terminal chat instead
+npm run reindex                      # only if you want a full index rebuild
+```
+
+No index rebuild or model migration is needed for these optimizations: the embedding model is unchanged, and
+`data/example-embeddings.json` is created automatically on the first start.
+
+To inspect timings of recent questions:
+
+```bash
+tail -n 5 data/query-log.jsonl | node -e "require('readline').createInterface({input:process.stdin}).on('line',l=>{const e=JSON.parse(l);console.log(e.question,'→',JSON.stringify(e.perf?.stages),e.perf?.llmCalls,'LLM calls')})"
+```
+
+### Per-question metrics
+
+Every entry in `data/query-log.jsonl` has a `perf` object:
+
+```json
+"perf": { "totalMs": 3120, "model": "gemma4:31b",
+  "stages": { "extraction": 4, "exampleSimilarity": 38, "embedding": 31, "understand": 2950, "verification": 3, "mongoQuery": 41 },
+  "llmCalls": 1, "embeddingCalls": 1, "embeddingCacheHits": 1, "dbCalls": 2,
+  "promptTokens": 612, "outputTokens": 54, "tokensPerSecond": 19.8,
+  "llm": [{ "stage": "understand", "ms": 2950, "promptTokens": 612, "outputTokens": 54, "tokensPerSecond": 19.8, "promptTokensPerSecond": 310, "loadMs": 0 }] }
+```
+
+(Illustrative numbers.) Stages: `rewrite`, `understand`, `answer` = time in the model for that step; `embedding` is
+included in `exampleSimilarity` / `retrieval`; `promptTokens` is the number of tokens Ollama actually evaluated, so it
+drops when the prompt prefix was reused. `loadMs` > 0 means the model was (re)loaded. The CLI prints a one-line
+summary after each answer; in the web UI, hover the timing line under an answer.
 
 ## Project layout
 
