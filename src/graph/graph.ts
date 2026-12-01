@@ -183,8 +183,8 @@ export function buildGraph(deps: GraphDeps) {
     }
   };
 
-  const afterPlan = (s: S): 'execute' | 'retrieve' | 'respond' | 'plan' => {
-    if (s.retry) return s.attempts < s.cfg.maxToolIterations ? 'plan' : 'respond';
+  const afterPlan = (s: S): 'execute' | 'retrieve' | 'respond' | 'planner' => {
+    if (s.retry) return s.attempts < s.cfg.maxToolIterations ? 'planner' : 'respond';
     if (s.plan?.route === 'data') return 'execute';
     if (s.plan?.route === 'rag') return 'retrieve';
     return 'respond';
@@ -230,7 +230,7 @@ export function buildGraph(deps: GraphDeps) {
     return { runs, retry: false, toolRuns: runs.map(toToolRun) };
   };
 
-  const afterExecute = (s: S): 'plan' | 'respond' => (s.retry && !s.clarify && s.attempts < s.cfg.maxToolIterations ? 'plan' : 'respond');
+  const afterExecute = (s: S): 'planner' | 'respond' => (s.retry && !s.clarify && s.attempts < s.cfg.maxToolIterations ? 'planner' : 'respond');
 
   const retrieve = async (s: S, config?: RunnableConfig) => {
     onStatus(config, 'searching records…');
@@ -291,14 +291,14 @@ export function buildGraph(deps: GraphDeps) {
 
   return new StateGraph(State)
     .addNode('extract', extract)
-    .addNode('plan', plan)
+    .addNode('planner', plan)
     .addNode('execute', execute)
     .addNode('retrieve', retrieve)
     .addNode('respond', respond)
     .addEdge(START, 'extract')
-    .addEdge('extract', 'plan')
-    .addConditionalEdges('plan', afterPlan, ['execute', 'retrieve', 'respond', 'plan'])
-    .addConditionalEdges('execute', afterExecute, ['plan', 'respond'])
+    .addEdge('extract', 'planner')
+    .addConditionalEdges('planner', afterPlan, ['execute', 'retrieve', 'respond', 'planner'])
+    .addConditionalEdges('execute', afterExecute, ['planner', 'respond'])
     .addEdge('retrieve', 'respond')
     .addEdge('respond', END)
     .compile();
