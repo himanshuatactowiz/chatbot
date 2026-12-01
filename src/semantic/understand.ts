@@ -1,44 +1,41 @@
 /**
  * The planner: one structured-output model call that turns a question into a Plan (spec.ts): a route and, for data
  * questions, MongoDB aggregation pipelines with macros. Nothing is routed by keywords and nothing is predefined per
- * question type; the model composes pipelines from the schema, the business definitions and verified examples.
+ * question type; the model composes pipelines from the scanned database schema and verified examples.
  *
  * Prompt layout, most stable first so Ollama reuses the KV cache of the common prefix between calls:
- *   rules + full schema (fields, real stored values) + definitions   (static until the data's values change)
- *   today's date                                                       (changes daily)
- *   similar verified examples                                          (per question)
- *   question, recognised values, previous answer, repair feedback      (human message)
+ *   rules + full scanned schema (fields, real stored values)   (static until re-index)
+ *   today's date                                               (changes daily)
+ *   similar verified examples                                  (per question)
+ *   question, recognised values, previous answer, feedback     (human message)
  */
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { z } from 'zod';
-import { CATALOG, type EntityDef, type EntityName } from '../analytics/catalog.js';
 import type { QueryEngine } from '../analytics/engine.js';
 import type { Extracted } from '../analytics/extract.js';
 import type { ModelConfig } from '../config/schema.js';
+import type { ScannedField } from '../db/schema-scan.js';
 import { chatInvoke } from '../llm/ollama.js';
-import { EXTRA_COLLECTIONS, LINKS } from '../query/schema.js';
 import { DATE_TOKENS_HELP, ymd } from './dates.js';
 import type { Example, ExampleStore } from './examples.js';
-import { METRICS, SEGMENTS } from './model.js';
 import { PlanSchema, type Plan } from './spec.js';
 
 const PLAN_JSON_SCHEMA = z.toJSONSchema(PlanSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
 
-const RULES = `You answer questions about an internal task-management MongoDB (web-data-extraction projects) by writing a JSON plan. Never answer from memory: queries run on the database and the user sees the exact results.
+const RULES = `You answer questions about an internal task-management MongoDB by writing a JSON plan. Never answer from memory: queries run on the database and the user sees the exact results.
 
 ROUTES:
-- "data": anything answerable from the records — counts, lists, breakdowns, rankings, KPIs, rates, comparisons, a person's work, reporting lines, team-lead targets, follow-ups, and "why is this number X / different from the dashboard" (write queries that check the difference).
-- "rag": describe or explain the text of specific records (what project X is about, POC details, what a role's permissions are).
+- "data": anything answerable from the records — counts, lists, breakdowns, rankings, KPIs, rates, comparisons, a person's work, reporting lines, targets, follow-ups, and "why is this number X / different" (write queries that check the difference).
+- "rag": describe or explain the text of specific records (what a project is about, brief details, what a role's permissions are).
 - "clarify": the question cannot be understood (give clarification + options). "out_of_scope": not about this data.
 
 QUERIES (route "data"): 1 to 3 queries, each {purpose, collection, pipeline}.
 - purpose: one plain sentence saying exactly what is counted/listed, with its conditions.
 - Read-only aggregation stages: $match $group $project $addFields $set $unwind $lookup $graphLookup(users only) $sort $limit $skip $count $facet $bucket $sortByCount $replaceRoot.
 - Use only the collections and field paths listed below; copy stored values exactly as listed.
-- Only add conditions the question asks for: no isActive / active_user unless the user says active or current, no status, date or role filter they did not mention.
+- Only add conditions the question asks for: do not invent extra status, date, active, or role filters they did not mention.
 - People: {"$user": "<name as the user wrote it>"} on user-id fields (never a name string). Project codes: {"$task": "RD-652"} on taskId.
 - Dates: {"<dateField>": {"$inPeriod": "last_month"}} or {"$inPeriod": ["2026-11-01","2026-11-30"]} (inclusive days). Tokens: ${DATE_TOKENS_HELP}. Inside expressions: {"$periodStart": "this_month"}, {"$periodEnd": "this_month"}, {"$now": true}.
-- Business terms: a segment as a $match condition, e.g. {"$match": {"$segment": "overdue"}} (definitions below). Segments only work on their own collection.
 - Ids in results are shown as names automatically (users -> name, tasks -> project code, domains -> name): group by "$developers" (after $unwind) or "$taskId" directly.
 - Counting: {"$count": "count"} for a single number; grouped counts with {"$group": {"_id": "$field", "count": {"$sum": 1}}} then $sort.
 - Rates and KPIs: compute parts with $sum + $cond in $group, then a ratio with $divide in $project/$addFields; percentages ×100 and $round to 1 decimal; guard zero denominators with $cond.
@@ -46,7 +43,7 @@ QUERIES (route "data"): 1 to 3 queries, each {purpose, collection, pipeline}.
 - "top N" = $sort + $limit N. Lists: $project the useful columns (no _id unless it is the label). Rows are capped at 200.
 - Records belonging to deleted tasks are excluded automatically.
 - present.kind: "number" for one value, "table" for rows, "chart" for trends over time or breakdowns worth plotting.
-- termsNotUsed: every value under "Recognised in the question" must be used in a query or listed here with the reason (e.g. {"term": "dashboard", "reason": "refers to the app screen, not the Dashboard task type"}).
+- termsNotUsed: if a value under "Recognised in the question" is not a filter condition, list it here with the reason (e.g. {"term": "<word>", "reason": "not used as a filter"}).
 - Follow-ups: use PREVIOUS ANSWER (its queries and results) to resolve "those", "same", "why", and keep its conditions unless the user changes them.`;
 
 export interface UnderstandInput {
@@ -71,6 +68,17 @@ export function compactPlan(plan: Plan): unknown {
   return strip(plan);
 }
 
+function formatField(f: ScannedField): string {
+  let kind: string;
+  if (f.type === 'objectId' && f.ref === 'users') kind = `user id${f.isArray ? '(s)' : ''}`;
+  else if (f.type === 'objectId' && f.ref === 'tasks') kind = 'task id (shown as project code)';
+  else if (f.type === 'objectId' && f.ref) kind = `id of ${f.ref}`;
+  else if (f.distinctValues?.length) kind = `enum: ${f.distinctValues.join(' | ')}`;
+  else if (f.type === 'string' && f.sampleValues?.length) kind = `text (${f.distinctCount} values, e.g. ${f.sampleValues.slice(0, 4).join(' | ')})`;
+  else kind = `${f.type}${f.isArray ? '[]' : ''}`;
+  return `${f.path} (${kind}${f.description ? ` — ${f.description}` : ''})`;
+}
+
 export class Understander {
   private schema: Promise<string> | undefined;
 
@@ -88,29 +96,34 @@ export class Understander {
     return { plan: parsePlan(raw), examples: similar.map((e) => e.q), raw };
   }
 
-  /** Full schema with real stored values; built once (cleared on reindex) so it is a stable, cached prompt prefix. */
+  /** Full scanned schema with real stored values; built once (cleared on reindex) so it is a stable, cached prompt prefix. */
   private schemaText(): Promise<string> {
     this.schema ??= (async () => {
+      const scanned = await this.engine.getSchema();
       const lines: string[] = ['COLLECTIONS AND FIELDS (path: kind; values):'];
-      for (const [entity, def] of Object.entries(CATALOG) as [EntityName, EntityDef][]) {
-        const fields = await Promise.all(Object.values(def.fields).map(async (f) => {
-          let kind: string = f.kind;
-          if (f.kind === 'user') kind = 'user id(s)';
-          else if (f.kind === 'taskcode') kind = 'task id (shown as project code)';
-          else if (f.kind === 'enum') {
-            const vals = await this.engine.enumValues(entity, f);
-            kind = vals.length <= 16 ? `enum: ${vals.join(' | ')}` : `text (${vals.length} values, e.g. ${vals.slice(0, 6).join(' | ')})`;
+      for (const col of Object.values(scanned.collections)) {
+        const allFields = Object.values(col.fields);
+        // Collapse very wide nested objects/arrays (e.g. dynamic rule keys) to keep the prompt compact.
+        const rootCounts = new Map<string, number>();
+        for (const f of allFields) {
+          const root = f.path.split('.')[0] as string;
+          rootCounts.set(root, (rootCounts.get(root) ?? 0) + 1);
+        }
+        const collapsed = new Set<string>();
+        const shown: string[] = [];
+        for (const f of allFields) {
+          const root = f.path.split('.')[0] as string;
+          if ((rootCounts.get(root) ?? 0) > 20 && f.path.includes('.')) {
+            if (!collapsed.has(root)) {
+              collapsed.add(root);
+              shown.push(`${root} (nested object/array)`);
+            }
+            continue;
           }
-          return `${f.path} (${kind})`;
-        }));
-        const links = Object.entries(LINKS[def.collection as keyof typeof LINKS] ?? {}).filter(([k]) => !Object.values(def.fields).some((f) => f.path === k)).map(([k, to]) => `${k} (id of ${to})`);
-        lines.push(`- ${def.collection}: ${def.description}\n  ${[...fields, ...links].join(', ')}`);
+          shown.push(formatField(f));
+        }
+        lines.push(`- ${col.collection}${col.description ? `: ${col.description}` : ''}\n  ${shown.join(', ')}`);
       }
-      for (const [c, d] of Object.entries(EXTRA_COLLECTIONS)) lines.push(`- ${c}: ${d}`);
-      lines.push('', 'SEGMENTS ({"$segment": name} in $match):');
-      for (const [k, s] of Object.entries(SEGMENTS)) lines.push(`- ${k} (${CATALOG[s.entity].collection}): ${s.description}`);
-      lines.push('', 'METRIC DEFINITIONS (compute them with $group):');
-      for (const [k, m] of Object.entries(METRICS)) lines.push(`- ${k} (${CATALOG[m.entity].collection}): ${m.description}`);
       return lines.join('\n');
     })();
     this.schema.catch(() => { this.schema = undefined; });
@@ -121,15 +134,12 @@ export class Understander {
     const ex = input.extracted;
     const notes: string[] = [];
     for (const m of ex?.mentions ?? []) {
-      const def = CATALOG[m.entity] as EntityDef;
-      notes.push(`"${m.text}" looks like a value of ${def.collection}.${def.fields[m.field]?.path ?? m.field}`);
+      notes.push(`"${m.text}" is a stored value "${m.value}" of ${m.collection}.${m.path}`);
     }
-    for (const p of ex?.people ?? []) notes.push(`"${p.text}" is a person${p.names.length > 1 ? ` (${p.names.length} people match: ${p.names.slice(0, 4).join(', ')})` : p.names[0] !== p.text ? ` (${p.names[0] ?? ''})` : ''}`);
+    for (const p of ex?.people ?? []) {
+      notes.push(`"${p.text}" is a person${p.names.length > 1 ? ` (${p.names.length} people match: ${p.names.slice(0, 4).join(', ')})` : p.names[0] !== p.text ? ` (${p.names[0] ?? ''})` : ''}`);
+    }
     for (const c of ex?.codes ?? []) notes.push(`${c} is a project code`);
-    if (ex?.date) {
-      const last = new Date(new Date(`${ex.date.toExclusive}T00:00:00Z`).getTime() - 86_400_000);
-      notes.push(`"${ex.date.text}" = {"$inPeriod": ["${ex.date.from}","${ymd(last)}"]}${ex.date.kind ? ` (${ex.date.kind} date)` : ''}`);
-    }
     let text = '';
     if (input.previous) text += `PREVIOUS ANSWER:\n${input.previous}\n\n`;
     text += `Question: ${input.question}`;

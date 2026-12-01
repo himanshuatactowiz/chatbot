@@ -18,7 +18,6 @@ import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import type { Db } from 'mongodb';
 import { appendFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { CATALOG, type EntityDef } from '../analytics/catalog.js';
 import { ClarifyError, ToolInputError, type QueryEngine } from '../analytics/engine.js';
 import { Extractor, type Extracted } from '../analytics/extract.js';
 import { buildEnvelope, digest, envelopeMarkdown, type Envelope } from '../answer/envelope.js';
@@ -30,7 +29,6 @@ import { chatStream, embedQuery } from '../llm/ollama.js';
 import { Metrics, timed, withMetrics, type PerfReport } from '../perf/metrics.js';
 import { QueryExecutor, type Prepared, type QueryRun } from '../query/execute.js';
 import { ExampleStore } from '../semantic/examples.js';
-import { SEGMENTS } from '../semantic/model.js';
 import type { Plan } from '../semantic/spec.js';
 import { PlanError, Understander } from '../semantic/understand.js';
 import type { StoredDoc } from '../types.js';
@@ -89,11 +87,9 @@ const hook = <T>(config: RunnableConfig | undefined, name: string): ((x: T) => v
 const onStatus = (config: RunnableConfig | undefined, msg: string): void => hook<string>(config, 'onStatus')?.(msg);
 
 const OUT_OF_SCOPE = 'I can only answer questions about the task-management data: tasks, domains (websites), people, QA reviews, annotations, KPI targets and the activity log. Try asking about one of those.';
-const COVERAGE = 'Recognised in the question but not used:';
 const EMPTY = 'The query ran but matched nothing';
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-const loose = (s: string): string => s.toLowerCase().replace(/[^a-z0-9&]/g, '');
 const planKey = (cfg: ModelConfig, q: string): string => `${cfg.chatModel}|${q.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[?.!]+$/, '')}`;
 
 /** The previous answer, for the planner: what was asked, the queries and a digest of the results. */
@@ -107,32 +103,6 @@ function previousContext(history: Turn[]): string | undefined {
     parts.push(`Queries: ${truncate(JSON.stringify(last.meta.queries), 1800)}`, `Results: ${truncate(last.meta.digest, 900)}`);
   } else parts.push(`Answer: ${truncate(last.content, 700)}`);
   return parts.filter(Boolean).join('\n');
-}
-
-/** Hints from the extractor that the plan neither used nor explained in termsNotUsed (one repair round). */
-function uncovered(plan: Plan, prepared: Prepared[], ex: Extracted | undefined): string[] {
-  if (!ex) return [];
-  const json = JSON.stringify(plan.queries);
-  const explained = (term: string): boolean => plan.termsNotUsed.some((t) => loose(t.term).includes(loose(term)) || loose(term).includes(loose(t.term)));
-  const segFields = new Set(prepared.flatMap((p) => p.ctx.segments.flatMap((s) => SEGMENTS[s]?.fields ?? [])));
-  const missing: string[] = [];
-  for (const m of ex.mentions) {
-    const path = (CATALOG[m.entity] as EntityDef).fields[m.field]?.path ?? m.field;
-    if (!json.includes(`"${path}"`) && !json.includes(`$${path}`) && !segFields.has(m.field) && !explained(m.text)) missing.push(`"${m.text}" (a value of ${path})`);
-  }
-  const people = prepared.flatMap((p) => p.ctx.people.map(loose));
-  for (const p of ex.people) if (!people.some((x) => x.includes(loose(p.text)) || loose(p.text).includes(x)) && !explained(p.text)) missing.push(`"${p.text}" (a person: use {"$user": "${p.text}"})`);
-  const codes = prepared.flatMap((p) => p.ctx.codes);
-  for (const c of ex.codes) if (!codes.includes(c) && !json.includes(c) && !explained(c)) missing.push(`${c} (a project code: use {"$task": "${c}"})`);
-  if (ex.date && !explained(ex.date.text)) {
-    const from = new Date(`${ex.date.from}T00:00:00Z`).getTime(); const to = new Date(`${ex.date.toExclusive}T00:00:00Z`).getTime();
-    const periods = prepared.flatMap((p) => p.ctx.periods);
-    if (!periods.some((p) => p.start.getTime() === from && p.end.getTime() === to)) {
-      const last = new Date(to - 86_400_000).toISOString().slice(0, 10);
-      missing.push(`"${ex.date.text}" (use {"$inPeriod": ["${ex.date.from}","${last}"]} on the right date field)`);
-    }
-  }
-  return missing;
 }
 
 const isEmptyRun = (r: QueryRun): boolean => !r.countName && (r.rows?.length ?? 0) === 0;
@@ -203,11 +173,6 @@ export function buildGraph(deps: GraphDeps) {
       if (e instanceof ClarifyError) return { clarify: { question: e.question, options: e.options }, retry: false, toolRuns: [{ tool: 'query', args: p.queries, error: e.message }] };
       if (e instanceof ToolInputError) return fail(e.message);
       throw e;
-    }
-    // Every recognised value is used or explained (no silent drops, no forced filters).
-    const missing = uncovered(p, prepared, s.extracted);
-    if (missing.length && canRetry && !s.feedback.some((f) => f.problem.startsWith(COVERAGE))) {
-      return fail(`${COVERAGE} ${missing.join('; ')}. Use each one in the query, or list it in termsNotUsed with the reason.`);
     }
     let runs: QueryRun[];
     try {
@@ -349,7 +314,7 @@ export async function ask(
     logQuestion({
       at: new Date().toISOString(), seconds: Math.round(perf.totalMs / 100) / 10, model: cfg.chatModel,
       question, plan: out.plan, cachedPlan: out.cachedPlan || undefined, attempts: out.attempts,
-      extracted: out.extracted ? { mentions: out.extracted.mentions.map((m) => `${m.entity}.${m.field}=${m.text}`), people: out.extracted.people.map((p) => p.text), codes: out.extracted.codes, date: out.extracted.date } : undefined,
+      extracted: out.extracted ? { mentions: out.extracted.mentions.map((m) => `${m.collection}.${m.path}=${m.text}`), people: out.extracted.people.map((p) => p.text), codes: out.extracted.codes } : undefined,
       tools: out.toolRuns.map((r) => ({ tool: r.tool, args: r.args, notes: r.notes, error: r.error, output: r.output ? JSON.stringify(r.output).slice(0, 1500) : undefined })),
       records: out.hits.map((h) => h.doc.title), clarify: out.clarify, answer: out.answer.slice(0, 2000), perf,
     });

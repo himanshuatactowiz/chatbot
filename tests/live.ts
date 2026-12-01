@@ -8,6 +8,6 @@ import type { QueryEngine } from '../src/analytics/engine.js';
 
 export function live(engine: QueryEngine, collection: string, filter: Document): Promise<Document> {
   if (collection === 'domains') return engine.live('domains', filter);
-  if (collection === 'qadatas') return engine.live('qa', filter);
+  if (collection === 'qadatas') return engine.live('qadatas', filter);
   return Promise.resolve(filter);
 }

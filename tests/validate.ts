@@ -39,8 +39,11 @@ await rejects('$graphLookup outside users', 'domains', [{ $graphLookup: { from: 
 await rejects('name on a user-id field', 'domains', [{ $match: { developers: 'Ajay Chauhan' } }], /\$user/);
 await rejects('project code on taskId', 'domains', [{ $match: { taskId: 'RD-652' } }], /\$task/);
 await rejects('not a stored value', 'domains', [{ $match: { status: 'Finished' } }], /not a stored value/);
-await rejects('unknown segment', 'domains', [{ $match: { $segment: 'nope' } }], /Unknown segment/);
-await rejects('segment on the wrong collection', 'tasks', [{ $match: { $segment: 'overdue' } }], /about domains/);
+await rejects('$segment is rejected', 'domains', [{ $match: { $segment: 'overdue' } }], /not supported/);
+await rejects('domainName in $project on domains', 'domains', [{ $project: { _id: 0, domainName: 1 } }], /Unknown field "domainName"/);
+await rejects('qaOutcome in $group on domains', 'domains', [{ $group: { _id: '$qaOutcome', n: { $sum: 1 } } }], /Unknown field "qaOutcome"/);
+await rejects('unknown field in $sort after $group', 'domains', [{ $group: { _id: '$status', n: { $sum: 1 } } }, { $sort: { nope: -1 } }], /Unknown field "nope"/);
+await rejects('made-up value on free-text field', 'domains', [{ $match: { terminatedReason: 'Client rejected solution' } }], /not a stored value/);
 await rejects('too many stages', 'domains', Array.from({ length: 16 }, () => ({ $match: {} })), /maximum/);
 
 // Accepted and secured: projection first, sensitive data unreachable even through lookups.
@@ -60,6 +63,13 @@ check('value casing is fixed with a note', fixed.notes.some((n) => n.includes('T
 
 const lim = await exec.prepare({ purpose: 'limit', collection: 'domains', pipeline: [{ $match: {} }] });
 check('row output is capped', JSON.stringify(lim.pipeline[lim.pipeline.length - 1]) === '{"$limit":201}');
+
+const rej = await exec.prepare({
+  purpose: 'rejected this month',
+  collection: 'domains',
+  pipeline: [{ $unwind: '$rejectReasons' }, { $match: { 'rejectReasons.rejectedByRole': 'TL', 'rejectReasons.rejectedAt': { $inPeriod: 'this_month' } } }, { $count: 'n' }],
+});
+check('rejectReasons.rejectedAt & rejectedByRole accepted', rej.pipeline.length > 0);
 
 await closeDb();
 console.log(failed ? `\n${failed} FAILED` : '\nALL PASSED');

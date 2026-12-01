@@ -13,7 +13,7 @@ import type { QueryEngine } from '../analytics/engine.js';
 import { PROJECTIONS, type CollectionName } from '../db/projections.js';
 import { sha256 } from '../util.js';
 import { expand, type ExpandContext } from './expand.js';
-import { ENTITY_OF, projectStage } from './schema.js';
+import { projectStage } from './schema.js';
 import { validateQuery, type ModelQuery } from './validate.js';
 
 export const MAX_ROWS = 200;
@@ -53,7 +53,7 @@ export class QueryExecutor {
   /** Validate -> expand macros -> secure rewrite. Throws ToolInputError / ClarifyError with a repair message. */
   async prepare(q: ModelQuery, now = new Date()): Promise<Prepared> {
     const { query, notes } = await validateQuery(q, this.engine);
-    const ctx: ExpandContext = { engine: this.engine, now, notes: [], periods: [], people: [], codes: [], segments: [] };
+    const ctx: ExpandContext = { engine: this.engine, now, notes: [], periods: [], people: [], codes: [] };
     const expanded = await expand(query.pipeline, ctx) as Document[];
     const pipeline = await this.secure(expanded, query.collection);
     const last = query.pipeline[query.pipeline.length - 1] ?? {};
@@ -89,8 +89,7 @@ export class QueryExecutor {
   // ------------------------------------------------------------------ security rewrite
 
   private async liveMatch(c: CollectionName): Promise<Document[]> {
-    const e = ENTITY_OF[c];
-    const clause = e ? await this.engine.liveClause(e) : undefined;
+    const clause = await this.engine.liveClause(c);
     return clause ? [{ $match: clause }] : [];
   }
 

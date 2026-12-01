@@ -1,0 +1,51 @@
+{
+  "_collections": {
+    "tasks": "Client projects/requests, one per project code (RD-…, OPS-…). Tasks have NO status: status is per domain.",
+    "domains": "Websites/targets under a task — the main unit of work. Has status, region, platform, developers, dates, counters, and rejectReasons.",
+    "users": "Employees: developers, QA, team leads (TL/ATL), managers, sales, admins.",
+    "qadatas": "QA review records, one per domain submission, with outcome (null = pending), attempts, QA time, and timeLogs.",
+    "annotations": "Per-website scraping annotations: complexity, region, requests and proxy credits.",
+    "activitylogs": "Audit trail: who did what action on which task/domain and when.",
+    "annotationhistories": "Audit trail of annotation actions.",
+    "pocs": "POC project briefs (mostly text; prefer route \"rag\" for their content).",
+    "rolepermissions": "Role permissions list.",
+    "teamkpitargets": "Monthly task targets per team lead: month (\"YYYY-MM\"), targets [{ userId, taskTarget }].",
+    "kpisnapshots": "Monthly list of KPI-eligible developers: year, month (1-12), eligibleDevIds, totalEligibleDevs.",
+    "qa_rule_sets": "QA rule sets per feed.",
+    "qa_reports": "QA file reports: row counts, duplicates, summary."
+  },
+  "domains": {
+    "taskId": "Parent task ID (use {\"$task\": \"RD-001\"} to match by project code)",
+    "name": "Website / domain name or URL",
+    "status": "Current workflow state of the domain",
+    "Region": "Country/region",
+    "typeOfPlatform": "Platform: web / app / both (app & web)",
+    "developers": "Developers working on the domain",
+    "assignDate": "Date assigned",
+    "targetDate": "Target/deadline date",
+    "completeDate": "Completion date",
+    "delayedCount": "Number of times delayed",
+    "rejectDomainCount": "Number of times rejected",
+    "inRDCount": "Number of times moved to R&D",
+    "deliveredCount": "Number of deliveries made",
+    "escalationCount": "Number of escalations on this domain",
+    "rejectReasons": "Each time a TL rejected the domain, with reason, role, and date",
+    "rejectReasons.rejectedAt": "Date when the domain was rejected",
+    "rejectReasons.rejectedByRole": "Role of the person who rejected the domain",
+    "rejectReasons.reason": "Reason given for rejecting the domain",
+    "submission.complexity": "Complexity from developer submission",
+    "terminatedReason": "Reason the domain was terminated"
+  },
+  "tasks": {
+    "projectCode": "Project code like RD-001 or OPS-001",
+    "title": "Task title",
+    "taskAssignedDate": "Date the task was assigned",
+    "completeDate": "Completion date (null if not completed yet)"
+  },
+  "qadatas": {
+    "domainId": "Reviewed domain ID",
+    "qaOutcome": "QA outcome (null = pending)",
+    "totalQATimeMs": "Total QA time in milliseconds",
+    "timeLogs": "Per-cycle QA review logs"
+  }
+}

@@ -1,28 +1,23 @@
 /**
- * Macros keep the model away from ids, date arithmetic and business definitions:
+ * Macros keep the model away from ids and date arithmetic:
  *   {"$user": "Ajay"}                    -> the user's ObjectId (ambiguous name -> asks the user which one)
  *   {"$task": "RD-652"}                  -> the task's ObjectId
  *   {"field": {"$inPeriod": "last_month"}}            -> {"$gte": start, "$lt": end}
  *   {"field": {"$inPeriod": ["2026-11-01","2026-11-30"]}}  (inclusive days)
  *   {"$periodStart": "this_month"} / {"$periodEnd": …} / {"$now": true}   -> dates inside expressions
- *   {"$segment": "overdue"} (or a list)  -> the business definition's condition (semantic/model.ts SEGMENTS)
  * Plain "YYYY-MM-DD" strings in conditions become dates (stored dates never match strings).
  */
 import type { Document } from 'mongodb';
 import { ToolInputError, type QueryEngine } from '../analytics/engine.js';
 import { DATE_TOKENS_HELP, describePeriod, resolvePeriod, type Period } from '../semantic/dates.js';
-import { SEGMENTS } from '../semantic/model.js';
 
 export interface ExpandContext {
   engine: QueryEngine;
   now: Date;
   notes: string[];
-  /** Periods the query used (checked against the dates in the user's words). */
   periods: Period[];
-  /** People and project codes the query used. */
   people: string[];
   codes: string[];
-  segments: string[];
 }
 
 const isObj = (v: unknown): v is Document => typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Date) && !('_bsontype' in v);
@@ -61,19 +56,6 @@ export async function expand(v: unknown, ctx: ExpandContext): Promise<unknown> {
       case '$now': return ctx.now;
       default: break;
     }
-  }
-  // {"$segment": …, other conditions…} -> {$and: [segment conditions…, other conditions]}
-  if ('$segment' in v) {
-    const names = (Array.isArray(v['$segment']) ? v['$segment'] : [v['$segment']]).map(String);
-    const parts: Document[] = names.map((n) => {
-      const seg = SEGMENTS[n];
-      if (!seg) throw new ToolInputError(`Unknown segment "${n}". Segments: ${Object.keys(SEGMENTS).join(', ')}.`);
-      ctx.segments.push(n);
-      return seg.match(ctx.now);
-    });
-    const rest = Object.fromEntries(Object.entries(v).filter(([k]) => k !== '$segment'));
-    if (Object.keys(rest).length) parts.push(await expand(rest, ctx) as Document);
-    return parts.length === 1 ? parts[0] : { $and: parts };
   }
   const out: Document = {};
   for (const [k, x] of Object.entries(v)) out[k] = await expand(x, ctx);

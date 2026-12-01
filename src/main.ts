@@ -40,6 +40,8 @@ async function main(): Promise<void> {
     builtAt = r.index.builtAt;
     prepareSearch(docs); // pack vectors once, not on the first question
     engine.clearCaches();
+    console.log('Scanning database schema…');
+    await engine.refreshSchema((m) => console.log(m));
     console.log(`Index ready: ${r.total} docs (+${r.added} new, ~${r.updated} updated, -${r.removed} removed, ${r.reused} unchanged) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
   };
   await sync(force);
