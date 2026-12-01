@@ -24,7 +24,18 @@ export interface Envelope {
   queries: { purpose: string; collection: string; pipeline: unknown[] }[];
 }
 
-const humanize = (k: string): string => k.replace(/^_id$/, 'Group').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.]/g, ' ').replace(/^./, (c) => c.toUpperCase());
+/** Words that stay upper-case in headers. */
+const ACRONYMS = new Set(['qa', 'tl', 'atl', 'qatl', 'kpi', 'poc', 'id', 'rd', 'ops', 'ui', 'url']);
+/** "passRatePct" -> "Pass rate %", "qaPerson" -> "QA person", "on_time_rate" -> "On time rate". */
+export const humanize = (k: string): string => {
+  if (k === '_id') return 'Group';
+  const words = k.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_.]+/g, ' ').trim().split(/\s+/).map((w) => w.toLowerCase());
+  return words.map((w, i) => {
+    if (w === 'pct' || w === 'percent') return '%';
+    if (ACRONYMS.has(w)) return w.toUpperCase();
+    return i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w;
+  }).join(' ');
+};
 
 function scalar(v: Cell): Scalar {
   if (v === null || typeof v !== 'object') return v;
@@ -62,7 +73,11 @@ function blocksFor(run: QueryRun, present: Plan['present'], single: boolean): Bl
   if (rows.length === 1 && nums.length >= 1 && nums.length <= 6 && keys.length === nums.length) {
     return nums.map((k) => ({ type: 'metric' as const, label: humanize(k), value: first[k] ?? null, ...(title ? { title } : {}) }));
   }
-  const columns = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  // Label columns (names, codes, months) first: Mongo puts kept fields before computed ones, which can leave the
+  // person column after the numbers.
+  const all = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  const numeric = (c: string): boolean => rows.every((r) => r[c] === null || r[c] === undefined || isNum(r[c] as Scalar));
+  const columns = numeric(all[0] as string) && all.some((c) => !numeric(c)) ? [...all.filter((c) => !numeric(c)), ...all.filter(numeric)] : all;
   const table: Block = { type: 'table', ...(title ? { title } : {}), columns: columns.map(humanize), rows: rows.map((r) => columns.map((c) => r[c] ?? null)), total: rows.length, truncated: run.truncated ?? false };
   // Chart: asked for, or a time series (first column looks like dates) with numeric columns.
   const label = columns[0] as string;

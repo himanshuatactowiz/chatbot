@@ -38,7 +38,8 @@ const userId = async (db: Db, name: string): Promise<unknown> => (await db.colle
 const CASES: Case[] = [
   // statuses (the original bug reports)
   { q: 'how many under development tasks are there', expect: { number: async (db) => (await db.collection('domains').distinct('taskId', await live(engine, 'domains', DEV))).length } },
-  { q: 'give me all the tasks who are under development', expect: { number: n('domains', DEV) } },
+  // tasks have no status: "tasks under development" = tasks with at least one domain under development
+  { q: 'give me all the tasks who are under development', expect: { number: async (db) => (await db.collection('domains').distinct('taskId', await live(engine, 'domains', DEV))).length } },
   { q: 'now give me all the domains which are under development', expect: { number: n('domains', DEV) } },
   { q: 'How many domains are Terminated?', expect: { number: n('domains', { status: 'Terminated' }) } },
   { q: 'count the websites that are on hold', expect: { number: n('domains', { status: 'On-Hold' }) } },
@@ -116,7 +117,7 @@ for (const c of cases) {
       ok = numbersIn(ans).includes(want);
       detail = `expected ${want}`;
     } else if ('names' in c.expect) {
-      ok = c.expect.names.every((nm) => ans.includes(nm));
+      ok = c.expect.names.every((nm) => ans.toLowerCase().includes(nm.toLowerCase())); // headers' casing is presentation
       detail = `expected ${c.expect.names.join(', ')}`;
     } else {
       ok = REFUSAL.test(ans);

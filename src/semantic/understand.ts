@@ -35,6 +35,7 @@ QUERIES (route "data"): 1 to 3 queries, each {purpose, collection, pipeline}.
 - purpose: one plain sentence saying exactly what is counted/listed, with its conditions.
 - Read-only aggregation stages: $match $group $project $addFields $set $unwind $lookup $graphLookup(users only) $sort $limit $skip $count $facet $bucket $sortByCount $replaceRoot.
 - Use only the collections and field paths listed below; copy stored values exactly as listed.
+- Only add conditions the question asks for: no isActive / active_user unless the user says active or current, no status, date or role filter they did not mention.
 - People: {"$user": "<name as the user wrote it>"} on user-id fields (never a name string). Project codes: {"$task": "RD-652"} on taskId.
 - Dates: {"<dateField>": {"$inPeriod": "last_month"}} or {"$inPeriod": ["2026-11-01","2026-11-30"]} (inclusive days). Tokens: ${DATE_TOKENS_HELP}. Inside expressions: {"$periodStart": "this_month"}, {"$periodEnd": "this_month"}, {"$now": true}.
 - Business terms: a segment as a $match condition, e.g. {"$match": {"$segment": "overdue"}} (definitions below). Segments only work on their own collection.
