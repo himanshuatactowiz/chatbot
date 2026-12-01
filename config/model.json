@@ -1,0 +1,19 @@
+{
+  "baseUrl": "http://localhost:11434",
+  "chatModel": "qwen2.5:7b-instruct",
+  "embedModel": "nomic-embed-text",
+  "temperature": 0.2,
+  "topP": 0.9,
+  "topK": 40,
+  "numCtx": 8192,
+  "numPredict": 400,
+  "repeatPenalty": 1.1,
+  "keepAlive": "60m",
+  "routerMode": "auto",
+  "answerMode": "template",
+  "maxToolIterations": 3,
+  "retrievalTopK": 4,
+  "minScore": 0.3,
+  "maxContextChars": 4000,
+  "showSources": false
+}

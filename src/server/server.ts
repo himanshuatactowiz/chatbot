@@ -1,0 +1,166 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { networkInterfaces } from 'node:os';
+import { resolve } from 'node:path';
+import { z } from 'zod';
+import { CONFIG_KEYS, loadConfig, resetConfig, setConfigValue } from '../config/loader.js';
+import { ask, type buildGraph } from '../graph/graph.js';
+import { checkOllama } from '../llm/ollama.js';
+import { Queue, Sessions } from './sessions.js';
+
+const PUBLIC_DIR = resolve(process.cwd(), 'public');
+const STATIC: Record<string, { file: string; type: string }> = {
+  '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/index.html': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
+};
+const MAX_BODY = 32 * 1024;
+const MAX_MESSAGE = 1500;
+
+export interface ServerDeps {
+  graph: ReturnType<typeof buildGraph>;
+  indexInfo: () => { docs: number; builtAt: string };
+  reindex: () => Promise<void>;
+}
+
+const ChatBody = z.object({ sessionId: z.string().min(8).max(64), message: z.string().trim().min(1).max(MAX_MESSAGE) });
+const SetBody = z.object({ key: z.string(), value: z.string().max(4000) });
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > MAX_BODY) throw new HttpError(413, 'Request too large');
+    chunks.push(c as Buffer);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'Invalid JSON'); }
+}
+
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+export function startServer(deps: ServerDeps, host: string, port: number): Promise<Server> {
+  const sessions = new Sessions();
+  const queue = new Queue();
+  let reindexing = false;
+
+  const server = createServer((req, res) => {
+    handle(req, res).catch((e: unknown) => {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (!res.headersSent) sendJson(res, status, { error: e instanceof Error ? e.message : 'Server error' });
+      else res.end();
+    });
+  });
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const path = url.pathname;
+    const method = req.method ?? 'GET';
+
+    if (method === 'GET' && STATIC[path]) {
+      const s = STATIC[path];
+      const body = await readFile(resolve(PUBLIC_DIR, s.file)).catch(() => undefined);
+      if (!body) throw new HttpError(404, `${s.file} not found. Run "npm run build:web".`);
+      res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-cache' });
+      res.end(body);
+      return;
+    }
+
+    if (method === 'GET' && path === '/favicon.ico') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (method === 'GET' && path === '/api/health') {
+      const cfg = loadConfig();
+      const problems = await checkOllama(cfg);
+      return sendJson(res, 200, { ok: problems.length === 0, problems, index: deps.indexInfo(), chatModel: cfg.chatModel, queued: queue.length, reindexing });
+    }
+    if (method === 'GET' && path === '/api/config') return sendJson(res, 200, { config: loadConfig(), keys: CONFIG_KEYS });
+    if (method === 'PUT' && path === '/api/config') {
+      const body = SetBody.safeParse(await readJson(req));
+      if (!body.success) throw new HttpError(400, 'Expected { key, value }');
+      try { return sendJson(res, 200, { config: setConfigValue(body.data.key, body.data.value) }); }
+      catch (e) { throw new HttpError(400, e instanceof z.ZodError ? z.prettifyError(e) : e instanceof Error ? e.message : 'Invalid value'); }
+    }
+    if (method === 'DELETE' && path === '/api/config') return sendJson(res, 200, { config: resetConfig() });
+    if (method === 'POST' && path === '/api/session/clear') {
+      const id = z.object({ sessionId: z.string() }).safeParse(await readJson(req));
+      if (id.success) sessions.clear(id.data.sessionId);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === 'POST' && path === '/api/reindex') {
+      if (reindexing) throw new HttpError(409, 'A re-index is already running');
+      reindexing = true;
+      void queue.run(() => deps.reindex()).catch((e: unknown) => console.error('reindex failed:', e)).finally(() => { reindexing = false; });
+      return sendJson(res, 202, { started: true });
+    }
+    if (method === 'POST' && path === '/api/chat') return chat(req, res);
+
+    throw new HttpError(404, 'Not found');
+  }
+
+  async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const parsed = ChatBody.safeParse(await readJson(req));
+    if (!parsed.success) throw new HttpError(400, `Message must be 1-${MAX_MESSAGE} characters.`);
+    const { sessionId, message } = parsed.data;
+
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    const send = (event: string, data: unknown): void => { if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+
+    const abort = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) abort.abort(); }); // browser pressed Stop or left the page
+
+    if (queue.length > 0) send('status', { text: `waiting for ${queue.length} other question${queue.length > 1 ? 's' : ''}…` });
+    const started = Date.now();
+    try {
+      await queue.run(async () => {
+        if (abort.signal.aborted) return;
+        const cfg = loadConfig();
+        const result = await ask(
+          deps.graph, message,
+          { onToken: (t) => send('token', { text: t }), onStatus: (m) => send('status', { text: m }) },
+          sessions.history(sessionId), abort.signal,
+        );
+        if (!abort.signal.aborted) sessions.add(sessionId, message, result.answer);
+        send('sources', {
+          route: result.route,
+          rewritten: result.standalone !== message ? result.standalone : undefined,
+          tools: result.toolRuns.map((r) => ({ tool: r.tool, args: r.args, ...(r.error ? { error: r.error } : { output: r.output }) })),
+          records: result.hits.map((h) => ({ type: h.doc.type, title: h.doc.title, score: Math.round(h.score * 100) / 100 })),
+        });
+        send('done', { seconds: Math.round((Date.now() - started) / 100) / 10, model: cfg.chatModel, temperature: cfg.temperature, aborted: abort.signal.aborted });
+      });
+    } catch (e) {
+      if (!abort.signal.aborted) send('error', { message: friendly(e) });
+    } finally {
+      res.end();
+    }
+  }
+
+  return new Promise((resolveP, reject) => {
+    server.once('error', (e: NodeJS.ErrnoException) => {
+      reject(e.code === 'EADDRINUSE' ? new Error(`Port ${port} is already in use. Set another with PORT=<number> in .env.`) : e);
+    });
+    server.listen(port, host, () => resolveP(server));
+  });
+}
+
+function friendly(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e);
+  if (/ECONNREFUSED|fetch failed/i.test(m)) return 'Cannot reach Ollama. Is it running?';
+  return m.length > 300 ? m.slice(0, 300) + '…' : m;
+}
+
+export function lanAddresses(): string[] {
+  return Object.values(networkInterfaces()).flatMap((l) => l ?? []).filter((i) => i.family === 'IPv4' && !i.internal).map((i) => i.address);
+}
