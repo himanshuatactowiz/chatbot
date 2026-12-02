@@ -67,7 +67,7 @@ follow that pattern; no code changes. New business terms go in `SEGMENTS` in `sr
 ### Download the models (one time)
 
 ```powershell
-ollama pull gemma4:31b             # chat model (default; ~20 GB, needs a 32 GB+ Mac / GPU)
+ollama pull qwen3:8b                # chat model (~5 GB)
 ollama pull nomic-embed-text        # embeddings, about 274 MB
 ollama list                         # both must appear
 ```
@@ -151,7 +151,7 @@ Edit `config/model.json` or use `/set`. Either way it applies to the next questi
 | `baseUrl` | Ollama URL | `http://localhost:11434` |
 | `temperature` | Randomness (analytics planning is capped at 0.1) | `0.2` |
 | `topP`, `topK` | Sampling limits | `0.9`, `40` |
-| `numCtx` | Context window in tokens | `8192` |
+| `numCtx` | Context window in tokens | `16384` |
 | `numPredict` | Max tokens in the answer (`-1` = unlimited; the planner uses 500, the follow-up rewrite 128) | `512` |
 | `repeatPenalty` | Repetition penalty (not applied to the JSON planner) | `1.05` |
 | `seed` | Fixed seed for repeatable output (`/set seed none` clears it) | unset |
@@ -169,14 +169,15 @@ Edit `config/model.json` or use `/set`. Either way it applies to the next questi
 
 An invalid value is rejected and the file is left unchanged.
 
-## Performance (Apple Silicon, Gemma 4 31B)
+## Performance (Qwen 3 8B)
 
 Where the time goes and what keeps it low:
 
 - **Model calls per question:** one planner call (follow-ups are resolved by the planner itself from the previous
-  answer; there is no separate rewrite call). Single numbers need nothing else; tables get a short summary that
+  answer; there is no separate rewrite call). Single numbers and simple rankings/lists need nothing else (rankings
+  use a deterministic template summary); multi-query comparisons and "why" questions get a short summary that
   streams after the data is shown (`answerMode: narrate`; `template` turns it off). A repeated question reuses its
-  validated plan (0 calls). Self-correction still runs on errors and suspicious empty results.
+  validated plan (0 calls). Self-correction still runs on errors and uncertain empty results.
 - **Prompt prefix reuse:** the planner prompt starts with a fixed block of rules, so Ollama reuses its KV cache and
   only evaluates the per-question part. Few-shot plans are sent without empty fields.
 - **Embedding caches:** the question is embedded once (shared by example search, self-correction rounds and
@@ -197,8 +198,7 @@ launchctl setenv OLLAMA_MAX_LOADED_MODELS 2    # chat + embedding model stay loa
 # then quit and reopen the Ollama app
 ```
 
-Keep `numCtx` at 8192: planner prompts are ~2–4k tokens and RAG context is capped by `maxContextChars`. A larger
-context costs memory per slot and doesn't help. Changing `numCtx` reloads the model, so keep it the same everywhere.
+Keep `numCtx` at 16384: planner prompts (rules + compact schema + examples) are ~4k tokens and RAG context is capped by `maxContextChars`, leaving ample room for output without truncation. Changing `numCtx` reloads the model, so keep it the same everywhere.
 
 ### Setup and run on the Mac (step by step)
 
@@ -211,7 +211,7 @@ launchctl setenv OLLAMA_NUM_PARALLEL 2
 launchctl setenv OLLAMA_MAX_LOADED_MODELS 2
 
 # 2. Models (once)
-ollama pull gemma4:31b
+ollama pull qwen3:8b
 ollama pull nomic-embed-text
 ollama list                          # both must appear
 
@@ -226,7 +226,7 @@ npx tsx tests/validate.ts            # safety: rejected operators, sensitive fie
 npx tsx tests/pipelines.ts           # every example pipeline runs; known ones equal direct Mongo (no LLM)
 npx tsx tests/verify.ts              # builders and tools vs. live DB (no LLM)
 npx tsx tests/extract.ts             # grounding / date parsing (no LLM)
-npx tsx tests/golden.ts              # full chain with gemma4:31b (needs Ollama)
+npx tsx tests/golden.ts              # full chain with configured model (needs Ollama)
 
 # 5. Run
 npm start                            # web UI at http://localhost:47831
@@ -248,7 +248,7 @@ tail -n 5 data/query-log.jsonl | node -e "require('readline').createInterface({i
 Every entry in `data/query-log.jsonl` has a `perf` object:
 
 ```json
-"perf": { "totalMs": 3120, "model": "gemma4:31b",
+"perf": { "totalMs": 3120, "model": "qwen3:8b",
   "stages": { "extraction": 4, "exampleSimilarity": 38, "embedding": 31, "understand": 2950, "verification": 3, "mongoQuery": 41 },
   "llmCalls": 1, "embeddingCalls": 1, "embeddingCacheHits": 1, "dbCalls": 2,
   "promptTokens": 612, "outputTokens": 54, "tokensPerSecond": 19.8,

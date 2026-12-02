@@ -13,6 +13,7 @@ import { ToolInputError, type QueryEngine } from '../analytics/engine.js';
 import type { CollectionName } from '../db/projections.js';
 import type { ScannedSchema } from '../db/schema-scan.js';
 import { COLLECTIONS, isAllowedPath, isCollection } from './schema.js';
+import { resolvePeriod } from '../semantic/dates.js';
 
 export const ALLOWED_STAGES = new Set([
   '$match', '$group', '$project', '$addFields', '$set', '$unset', '$unwind', '$lookup', '$graphLookup', '$sort', '$limit',
@@ -252,13 +253,30 @@ async function checkValue(field: string, v: unknown, parent: Document, ctx: Ctx)
 
   if (def.type === 'objectId') {
     if (!strings.length) return;
-    if (def.ref === 'users') err(`${field} holds user ids: write {"$user": "${strings[0]}"} instead of the name (inside $in: [{"$user": "A"}, {"$user": "B"}]).`);
-    if (def.ref === 'tasks') err(`${field} holds task ids: write {"$task": "${strings[0]}"} (a project code) instead of the text.`);
+    if (def.ref === 'users') {
+      parent[field] = mapStrings(v, (s) => ({ $user: s }));
+      ctx.notes.push(`${field}: name treated as a person`);
+      return;
+    }
+    if (def.ref === 'tasks') {
+      parent[field] = mapStrings(v, (s) => ({ $task: s }));
+      ctx.notes.push(`${field}: code treated as a task`);
+      return;
+    }
     if (def.ref) err(`${field} holds ${def.ref} ids, not text. Filter ${def.ref} through a $lookup instead.`);
   }
 
-  if (def.type === 'date' && strings.some((s) => !/^\d{4}-\d{2}-\d{2}/.test(s))) {
-    err(`${field} is a date: use {"$inPeriod": "last_month"} or {"$inPeriod": ["2026-11-01", "2026-11-30"]}.`);
+  if (def.type === 'date') {
+    const nonIso = strings.filter((s) => !/^\d{4}-\d{2}-\d{2}/.test(s));
+    if (nonIso.length) {
+      const now = new Date();
+      if (nonIso.length === 1 && strings.length === 1 && resolvePeriod(nonIso[0] as string, now)) {
+        parent[field] = { $inPeriod: nonIso[0] };
+        ctx.notes.push(`${field}: "${nonIso[0]}" treated as a date period`);
+        return;
+      }
+      err(`${field} is a date: use {"$inPeriod": "last_month"} or {"$inPeriod": ["2026-11-01", "2026-11-30"]}.`);
+    }
   }
 
   if (def.type === 'string') {
@@ -285,6 +303,17 @@ async function checkValue(field: string, v: unknown, parent: Document, ctx: Ctx)
       }
     }
   }
+}
+
+function mapStrings(v: unknown, fn: (s: string) => unknown): unknown {
+  if (typeof v === 'string') return fn(v);
+  if (Array.isArray(v)) return v.map((x) => (typeof x === 'string' ? fn(x) : mapStrings(x, fn)));
+  if (isObj(v)) {
+    return Object.fromEntries(
+      Object.entries(v).map(([k, y]) => [k, VALUE_OPS.has(k) ? mapStrings(y, fn) : y]),
+    );
+  }
+  return v;
 }
 
 function replaceValue(parent: Document, field: string, from: string, to: string): void {

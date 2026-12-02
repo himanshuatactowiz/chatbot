@@ -16,6 +16,7 @@ import type { Extracted } from '../analytics/extract.js';
 import type { ModelConfig } from '../config/schema.js';
 import type { ScannedField } from '../db/schema-scan.js';
 import { chatInvoke } from '../llm/ollama.js';
+import { currentMetrics } from '../perf/metrics.js';
 import { DATE_TOKENS_HELP, ymd } from './dates.js';
 import type { Example, ExampleStore } from './examples.js';
 import { PlanSchema, type Plan } from './spec.js';
@@ -73,26 +74,60 @@ function formatField(f: ScannedField): string {
   if (f.type === 'objectId' && f.ref === 'users') kind = `user id${f.isArray ? '(s)' : ''}`;
   else if (f.type === 'objectId' && f.ref === 'tasks') kind = 'task id (shown as project code)';
   else if (f.type === 'objectId' && f.ref) kind = `id of ${f.ref}`;
-  else if (f.distinctValues?.length) kind = `enum: ${f.distinctValues.join(' | ')}`;
-  else if (f.type === 'string' && f.sampleValues?.length) kind = `text (${f.distinctCount} values, e.g. ${f.sampleValues.slice(0, 4).join(' | ')})`;
+  else if (f.distinctValues?.length) {
+    const vals = f.distinctValues.slice(0, 25).join(' | ');
+    const extra = f.distinctValues.length > 25 ? ` … +${f.distinctValues.length - 25} more` : '';
+    kind = `enum: ${vals}${extra}`;
+  } else if (f.type === 'string') kind = f.isArray ? 'text[]' : 'text';
   else kind = `${f.type}${f.isArray ? '[]' : ''}`;
-  return `${f.path} (${kind}${f.description ? ` — ${f.description}` : ''})`;
+  const entry = `${f.path} (${kind}${f.description ? ` — ${f.description}` : ''})`;
+  return entry.length > 200 ? `${entry.slice(0, 199)}…` : entry;
+}
+
+function collapseDynamicRoot(root: string, fields: ScannedField[]): string {
+  const seg2Set = new Set<string>();
+  const seg3Counts = new Map<string, number>();
+  for (const f of fields) {
+    const parts = f.path.split('.');
+    if (parts[1]) seg2Set.add(parts[1]);
+    if (parts[2]) seg3Counts.set(parts[2], (seg3Counts.get(parts[2]) ?? 0) + 1);
+  }
+  const hasRepeatingSeg3 = [...seg3Counts.values()].some((n) => n > 1);
+  if (seg2Set.size > 1 && hasRepeatingSeg3) {
+    const keys = [...seg2Set].slice(0, 3).join(', ');
+    const subkeys = [...seg3Counts.keys()].slice(0, 8).join(', ');
+    const more = seg3Counts.size > 8 ? ', …' : '';
+    return `${root} (object keyed by dynamic key, e.g. ${keys}; each value has: ${subkeys}${more})`;
+  }
+  return `${root} (nested object/array)`;
 }
 
 export class Understander {
   private schema: Promise<string> | undefined;
+  private warnedSchemaSize = false;
 
   constructor(private readonly engine: QueryEngine, private readonly examples: ExampleStore) {
-    engine.onClear(() => { this.schema = undefined; });
+    engine.onClear(() => { this.schema = undefined; this.warnedSchemaSize = false; });
   }
 
   async understand(cfg: ModelConfig, input: UnderstandInput): Promise<Understood> {
     const [similar, schema] = await Promise.all([this.examples.similar(cfg, input.question, 5), this.schemaText()]);
+    const staticChars = RULES.length + schema.length;
+    const estTokens = Math.ceil(staticChars / 3.5);
+    const projected = estTokens + 1000 + 1500;
+    if (!this.warnedSchemaSize && projected > 0.9 * cfg.numCtx) {
+      this.warnedSchemaSize = true;
+      console.warn(`[understand] RULES + schema is ~${estTokens} est. tokens (${staticChars} chars); with examples+output (~${projected}) it exceeds 90% of numCtx (${cfg.numCtx}).`);
+    }
     const examples = similar.map((e: Example) => `Q: ${e.q}\nA: ${JSON.stringify(compactPlan(e.plan))}`).join('\n');
     const system = `${RULES}\n\n${schema}\n\nToday is ${ymd(new Date())}.\n\nEXAMPLES (verified):\n${examples}`;
     const isRetry = (input.feedback?.length ?? 0) > 0;
     const raw = await chatInvoke('understand', cfg, [new SystemMessage(system), new HumanMessage(this.humanPrompt(input))],
       { temperature: isRetry ? 0.1 : 0, numPredict: 1500, format: PLAN_JSON_SCHEMA }, input.signal);
+    const lastLlm = currentMetrics()?.llm.at(-1);
+    if (lastLlm?.stage === 'understand' && lastLlm.promptTokens !== undefined && lastLlm.promptTokens > 0.9 * cfg.numCtx) {
+      console.warn(`[understand] promptTokens=${lastLlm.promptTokens} approaches/exceeds numCtx=${cfg.numCtx}`);
+    }
     return { plan: parsePlan(raw), examples: similar.map((e) => e.q), raw };
   }
 
@@ -104,19 +139,22 @@ export class Understander {
       for (const col of Object.values(scanned.collections)) {
         const allFields = Object.values(col.fields);
         // Collapse very wide nested objects/arrays (e.g. dynamic rule keys) to keep the prompt compact.
-        const rootCounts = new Map<string, number>();
+        const byRoot = new Map<string, ScannedField[]>();
         for (const f of allFields) {
           const root = f.path.split('.')[0] as string;
-          rootCounts.set(root, (rootCounts.get(root) ?? 0) + 1);
+          const list = byRoot.get(root) ?? [];
+          list.push(f);
+          byRoot.set(root, list);
         }
         const collapsed = new Set<string>();
         const shown: string[] = [];
         for (const f of allFields) {
           const root = f.path.split('.')[0] as string;
-          if ((rootCounts.get(root) ?? 0) > 20 && f.path.includes('.')) {
+          const rootFields = byRoot.get(root) ?? [];
+          if (rootFields.length > 20 && f.path.includes('.')) {
             if (!collapsed.has(root)) {
               collapsed.add(root);
-              shown.push(`${root} (nested object/array)`);
+              shown.push(collapseDynamicRoot(root, rootFields));
             }
             continue;
           }

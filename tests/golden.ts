@@ -104,6 +104,9 @@ const graph = buildGraph({ db, engine, getDocs: () => docs });
 console.log(`model ${loadConfig().chatModel}, ${cases.length} cases, index ${docs.length} docs\n`);
 
 let failed = 0;
+let totalLlmCalls = 0;
+let totalAttempts = 0;
+let measured = 0;
 const failures: string[] = [];
 for (const c of cases) {
   const t = Date.now();
@@ -123,8 +126,13 @@ for (const c of cases) {
       ok = REFUSAL.test(ans);
       detail = 'expected a question / refusal, not a guessed total';
     }
+    const llmCalls = r.perf?.llmCalls ?? 0;
+    const attempts = r.attempts ?? 0;
+    totalLlmCalls += llmCalls;
+    totalAttempts += attempts;
+    measured++;
     const calls = r.toolRuns.map((x) => `${x.tool}${x.error ? '(error)' : ''}${x.notes?.length ? `[${x.notes.length} adjusted]` : ''}`).join(' > ') || r.route;
-    console.log(`${ok ? 'PASS' : 'FAIL'}  ${((Date.now() - t) / 1000).toFixed(1).padStart(5)}s  ${c.q}  —  ${calls}`);
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${((Date.now() - t) / 1000).toFixed(1).padStart(5)}s  [${llmCalls} llm, ${attempts} att]  ${c.q}  —  ${calls}`);
     if (!ok) { failures.push(`${c.q}\n    ${detail}\n    calls: ${JSON.stringify(r.toolRuns.map((x) => ({ tool: x.tool, args: x.args, error: x.error, notes: x.notes })))}\n    answer: ${ans.replace(/\s+/g, ' ').slice(0, 300)}`); }
   } catch (e) {
     console.log(`FAIL  ${c.q}  —  threw ${e instanceof Error ? e.message : String(e)}`);
@@ -135,4 +143,7 @@ for (const c of cases) {
 await closeDb();
 if (failures.length) console.log('\n---- failures ----\n' + failures.join('\n\n'));
 console.log(`\n${cases.length - failed}/${cases.length} passed`);
+if (measured > 0) {
+  console.log(`avg llmCalls: ${(totalLlmCalls / measured).toFixed(2)}, avg attempts: ${(totalAttempts / measured).toFixed(2)}`);
+}
 process.exitCode = failed ? 1 : 0;

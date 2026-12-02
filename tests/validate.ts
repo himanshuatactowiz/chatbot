@@ -8,6 +8,7 @@ import 'dotenv/config';
 import { ClarifyError, QueryEngine, ToolInputError } from '../src/analytics/engine.js';
 import { closeDb, connectDb } from '../src/db/client.js';
 import { QueryExecutor } from '../src/query/execute.js';
+import { validateQuery } from '../src/query/validate.js';
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail = ''): void => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `  ${detail}`}`); };
@@ -36,8 +37,13 @@ await rejects('$lookup into a non-allowed collection', 'domains', [{ $lookup: { 
 await rejects('password field is unknown', 'users', [{ $match: { password: { $exists: true } } }], /Unknown field "password"/);
 await rejects('credentials are unknown', 'domains', [{ $project: { c: '$submission.credentials' } }], /Unknown field/);
 await rejects('$graphLookup outside users', 'domains', [{ $graphLookup: { from: 'tasks', startWith: '$taskId', connectFromField: '_id', connectToField: '_id', as: 't' } }], /only available on "users"/);
-await rejects('name on a user-id field', 'domains', [{ $match: { developers: 'Ajay Chauhan' } }], /\$user/);
-await rejects('project code on taskId', 'domains', [{ $match: { taskId: 'RD-652' } }], /\$task/);
+const uFix = await validateQuery({ purpose: 'user auto-fix', collection: 'domains', pipeline: [{ $match: { developers: 'Ajay' } }] }, engine);
+check('name on a user-id field auto-fixed to $user', JSON.stringify(uFix.query.pipeline).includes('{"$user":"Ajay"}') && uFix.notes.length > 0);
+const tFix = await validateQuery({ purpose: 'task auto-fix', collection: 'domains', pipeline: [{ $match: { taskId: 'RD-652' } }] }, engine);
+check('project code on taskId auto-fixed to $task', JSON.stringify(tFix.query.pipeline).includes('{"$task":"RD-652"}'));
+const dFix = await validateQuery({ purpose: 'date auto-fix', collection: 'domains', pipeline: [{ $match: { createdAt: 'last_month' } }] }, engine);
+check('period string on date auto-fixed to $inPeriod', JSON.stringify(dFix.query.pipeline).includes('{"$inPeriod":"last_month"}'));
+await rejects('invalid date string on date field', 'domains', [{ $match: { createdAt: 'banana' } }], /is a date/);
 await rejects('not a stored value', 'domains', [{ $match: { status: 'Finished' } }], /not a stored value/);
 await rejects('$segment is rejected', 'domains', [{ $match: { $segment: 'overdue' } }], /not supported/);
 await rejects('domainName in $project on domains', 'domains', [{ $project: { _id: 0, domainName: 1 } }], /Unknown field "domainName"/);

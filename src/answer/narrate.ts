@@ -40,6 +40,35 @@ export function worthNarrating(runs: QueryRun[]): boolean {
   return rows.length > 1;
 }
 
+/** True when a summary needs an LLM call (comparisons, "why" questions, or answerMode "llm"). */
+export function shouldNarrateWithLlm(runs: QueryRun[], question: string, answerMode: ModelConfig['answerMode']): boolean {
+  if (answerMode === 'template' || !worthNarrating(runs)) return false;
+  if (answerMode === 'llm') return true;
+  const ok = runs.filter((r) => !r.error);
+  return ok.length > 1 || /\b(why|compare|differ|difference|vs|versus)\b/i.test(question);
+}
+
+/** Deterministic summary for a single-query table/ranking without an LLM call. */
+export function templateSummary(runs: QueryRun[]): string | undefined {
+  const ok = runs.filter((r) => !r.error);
+  if (ok.length !== 1) return undefined;
+  const rows = ok[0]?.rows ?? [];
+  if (rows.length <= 1) return undefined;
+  const keys = Object.keys(rows[0] ?? {});
+  if (keys.length === 2) {
+    const numKey = keys.find((k) => rows.every((r) => typeof r[k] === 'number'));
+    const labelKey = keys.find((k) => k !== numKey && rows[0]?.[k] !== null && rows[0]?.[k] !== undefined && typeof rows[0]?.[k] !== 'object');
+    if (numKey && labelKey) {
+      const fmt = (r: Record<string, unknown>): string => `${String(r[labelKey])} (${r[numKey]})`;
+      const top = rows.length === 2
+        ? `Top: ${fmt(rows[0]!)}, then ${fmt(rows[1]!)}.`
+        : `Top: ${fmt(rows[0]!)}, then ${fmt(rows[1]!)} and ${fmt(rows[2]!)}.`;
+      return `${top} ${rows.length} rows.`;
+    }
+  }
+  return `${rows.length} rows.`;
+}
+
 export async function narrate(
   cfg: ModelConfig, question: string, runs: QueryRun[], emit: ((t: string) => void) | undefined, signal?: AbortSignal, long = false,
 ): Promise<string> {

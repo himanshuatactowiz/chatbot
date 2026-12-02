@@ -7,7 +7,7 @@ export const ModelConfigSchema = z.object({
   temperature: z.number().min(0).max(2).default(0.2),
   topP: z.number().min(0).max(1).default(0.9),
   topK: z.number().int().min(1).max(500).default(40),
-  numCtx: z.number().int().min(512).max(131072).default(8192),
+  numCtx: z.number().int().min(512).max(131072).default(16384),
   numPredict: z.number().int().min(-1).max(32768).default(768),
   repeatPenalty: z.number().min(0.5).max(2).default(1.1),
   seed: z.number().int().optional(),

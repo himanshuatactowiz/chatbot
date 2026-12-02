@@ -21,7 +21,7 @@ import { resolve } from 'node:path';
 import { ClarifyError, ToolInputError, type QueryEngine } from '../analytics/engine.js';
 import { Extractor, type Extracted } from '../analytics/extract.js';
 import { buildEnvelope, digest, envelopeMarkdown, type Envelope } from '../answer/envelope.js';
-import { narrate, worthNarrating } from '../answer/narrate.js';
+import { narrate, shouldNarrateWithLlm, templateSummary, worthNarrating } from '../answer/narrate.js';
 import { loadConfig } from '../config/loader.js';
 import type { ModelConfig } from '../config/schema.js';
 import { search, type SearchHit } from '../index/store.js';
@@ -107,6 +107,12 @@ function previousContext(history: Turn[]): string | undefined {
 
 const isEmptyRun = (r: QueryRun): boolean => !r.countName && (r.rows?.length ?? 0) === 0;
 const hasConditions = (r: QueryRun): boolean => r.pipeline.some((s) => '$match' in s && Object.keys(s['$match'] as object).length > 0);
+const hasRegex = (v: unknown): boolean =>
+  Array.isArray(v) ? v.some(hasRegex) : typeof v === 'object' && v !== null && ('$regex' in v || Object.values(v).some(hasRegex));
+const isSuspiciousEmpty = (r: QueryRun, plan: Plan): boolean =>
+  isEmptyRun(r) &&
+  hasConditions(r) &&
+  (r.notes.some((n) => n.includes('(fuzzy)')) || hasRegex(r.pipeline) || (plan.termsNotUsed?.length ?? 0) > 0);
 const toToolRun = (r: QueryRun): ToolRun => ({
   tool: 'query', args: { purpose: r.purpose, collection: r.collection, pipeline: r.pipeline },
   ...(r.error ? { error: r.error } : { output: { rows: r.rows ?? [], truncated: r.truncated ?? false } }),
@@ -182,9 +188,9 @@ export function buildGraph(deps: GraphDeps) {
       if (e instanceof Error && /^Mongo/.test(e.name)) return fail(`MongoDB rejected the pipeline: ${e.message}`);
       throw e;
     }
-    // A filtered query with no rows may use a wrong value/field: one more look (the same plan again = zero is right).
+    // A filtered query with no rows is only retried when an uncertain value, $regex, or unused term might explain it.
     const previous = s.feedback[s.feedback.length - 1]?.plan;
-    const empty = runs.find((r) => isEmptyRun(r) && hasConditions(r));
+    const empty = runs.find((r) => isSuspiciousEmpty(r, p));
     if (empty && canRetry && !same(previous, p) && !s.feedback.some((f) => f.problem.startsWith(EMPTY))) {
       return { ...fail(`${EMPTY} (${empty.purpose}). If a value, field or date is wrong, fix it. If nothing matching is the correct answer, return exactly the same plan.`), runs };
     }
@@ -224,10 +230,15 @@ export function buildGraph(deps: GraphDeps) {
       if (onEnvelope) onEnvelope(env); else emit?.(md); // data first: rendered before any summary
       let summary = '';
       if (s.cfg.answerMode !== 'template' && worthNarrating(runs) && !config?.signal?.aborted) {
-        onStatus(config, 'summarising…');
-        let first = true;
-        summary = await narrate(s.cfg, s.question, runs, (t) => { emit?.(first && !onEnvelope ? `\n\n${t}` : t); first = false; }, config?.signal, s.cfg.answerMode === 'llm')
-          .catch(() => ''); // a failed summary never hides the data
+        if (shouldNarrateWithLlm(runs, s.question, s.cfg.answerMode)) {
+          onStatus(config, 'summarising…');
+          let first = true;
+          summary = await narrate(s.cfg, s.question, runs, (t) => { emit?.(first && !onEnvelope ? `\n\n${t}` : t); first = false; }, config?.signal, s.cfg.answerMode === 'llm')
+            .catch(() => ''); // a failed summary never hides the data
+        } else {
+          summary = templateSummary(runs) ?? '';
+          if (summary) emit?.(onEnvelope ? summary : `\n\n${summary}`);
+        }
       }
       return { answer: summary ? `${md}\n\n${summary}` : md, envelope: env, meta };
     }

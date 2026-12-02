@@ -246,7 +246,7 @@ export class QueryEngine {
    * Resolves a string filter value against real stored values in `coll.path`:
    * exact -> case-insensitive -> similarity over real values (for enums). No glossary.
    */
-  async resolveValue(coll: CollectionName, path: string, raw: string, isEnum: boolean): Promise<{ value: string; note?: string }> {
+  async resolveValue(coll: CollectionName, path: string, raw: string, isEnum: boolean): Promise<{ value: string; note?: string; uncertain?: boolean }> {
     const known = await this.distinctStrings(coll, path);
     if (!known.length) return { value: raw };
 
@@ -268,7 +268,7 @@ export class QueryEngine {
       const looseHits = known.filter((k) => loose(k) === wantLoose);
       if (looseHits.length === 1) {
         const match = looseHits[0] as string;
-        return { value: match, note: `${path} "${raw}" -> "${match}"` };
+        return { value: match, note: `${path} "${raw}" -> "${match}" (fuzzy)`, uncertain: true };
       }
     }
 
@@ -278,7 +278,7 @@ export class QueryEngine {
     const best = scored[0];
     const second = scored[1];
     if (best && best.score >= 0.72 && (!second || best.score - second.score >= 0.08)) {
-      return { value: best.label, note: `${path} "${raw}" -> "${best.label}"` };
+      return { value: best.label, note: `${path} "${raw}" -> "${best.label}" (fuzzy)`, uncertain: true };
     }
 
     const suggestions = scored.slice(0, 3).filter((r) => r.score >= 0.4).map((r) => r.label);

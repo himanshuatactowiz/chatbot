@@ -1,11 +1,11 @@
 {
   "baseUrl": "http://localhost:11434",
-  "chatModel": "gemma4:31b",
+  "chatModel": "qwen3:8b",
   "embedModel": "nomic-embed-text",
   "temperature": 0.2,
   "topP": 0.9,
   "topK": 40,
-  "numCtx": 8192,
+  "numCtx": 16384,
   "numPredict": 512,
   "repeatPenalty": 1.05,
   "keepAlive": "24h",

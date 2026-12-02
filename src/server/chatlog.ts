@@ -74,7 +74,9 @@ function formatTurn(n: number, t: TurnLog): string {
   if (r) {
     if (r.standalone && r.standalone !== t.question) L.push(`UNDERSTOOD AS: ${r.standalone}`);
     if (r.plan) L.push('PLAN:', indent(json(r.plan, 6000)));
-    if (r.attempts !== undefined && r.attempts > 1) L.push(`PLANNER ATTEMPTS: ${r.attempts}`);
+    if (r.attempts !== undefined) L.push(`PLANNER ATTEMPTS: ${r.attempts}`);
+    const plannerTokens = r.perf?.llm.filter((l) => l.stage === 'understand' && l.promptTokens !== undefined).map((l) => l.promptTokens);
+    if (plannerTokens?.length) L.push(`PLANNER PROMPT TOKENS: ${plannerTokens.join(', ')}`);
     if (r.problems?.length) L.push('PLANNER PROBLEMS:', ...r.problems.map((p) => `  - ${p}`));
     if (r.clarify) L.push(`CLARIFY: ${r.clarify.question} [${r.clarify.options.join(' | ')}]`);
     r.toolRuns.forEach((tr, i) => {
