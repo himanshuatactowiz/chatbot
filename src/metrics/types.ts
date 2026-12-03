@@ -49,6 +49,25 @@ export interface Measure {
   format?: 'number' | 'ms_hours';
 }
 
+/**
+ * A dashboard page's domain set. Every page first picks its domains, then counts them per status (its cards), so the
+ * same status card shows a different number on each page. An answer is page scope × metric × filters.
+ */
+export interface Page {
+  id: string;
+  label: string;
+  /** Words that name the page (not a status): "r&d tasks page", "r&d domains". */
+  aliases: readonly string[];
+  /** The page's rule in plain words. */
+  description: string;
+  /** Dashboard file and function the rule is copied from. */
+  source: string;
+  /** Stages that select the page's domains; they run before the metric's stages. Empty = every domain. */
+  stages: Document[];
+  /** The stages read "_task.*". */
+  needsTask?: boolean;
+}
+
 export interface Metric {
   id: string;
   label: string;

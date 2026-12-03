@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { Refs } from '../src/refs.js';
 import { FormSchema } from '../src/understand/form.js';
 import { findHints } from '../src/understand/hints.js';
-import { quoteIn, verifyForm } from '../src/understand/verify.js';
+import { isFollowUp, quoteIn, verifyForm } from '../src/understand/verify.js';
 
 const PEOPLE = ['Ajay Chauhan', 'Ajay Prajapati', 'Vaibhav Kot', 'Khushbu Kumari'];
 const fakeRefs = {
@@ -178,5 +178,59 @@ describe('verifyForm', () => {
     const q2 = 'how many people lead a team?';
     const hints2 = await findHints(q2, fakeRefs);
     assert.ok(hints2.enums.some((e) => e.field === 'role' && e.value === 'TL'));
+  });
+});
+
+describe('verifyForm: dashboard pages', () => {
+  const noHints = { codes: [], sites: [], people: [], dates: [], enums: [] };
+
+  it('"in rnd" next to another status means the R&D page', () => {
+    const q = 'how many of the domains which are in rnd are terminated';
+    const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'status', value: 'in-R&D', quote: 'in rnd' }] });
+    const { form } = verifyForm(raw, q, noHints);
+    assert.deepEqual([form.page, form.filters], ['rnd', []]);
+  });
+
+  it('department R&D without the word department means the R&D page on a domain metric', () => {
+    const q = 'how many rnd domains are terminated';
+    const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'department', value: 'R&D', quote: 'rnd' }] });
+    assert.equal(verifyForm(raw, q, noHints).form.page, 'rnd');
+  });
+
+  it('keeps department R&D when the question says department', () => {
+    const q = 'how many domains of the R&D department are terminated';
+    const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'department', value: 'R&D', quote: 'R&D department' }] });
+    const { form } = verifyForm(raw, q, noHints);
+    assert.deepEqual([form.page, form.filters.map((f) => f.field)], ['', ['department']]);
+  });
+
+  it('keeps department R&D on a task metric (tasks have no page)', () => {
+    const q = 'how many R&D tasks are there';
+    const raw = FormSchema.parse({ intent: 'metric', metric: 'tasks', metricQuote: 'tasks', filters: [{ field: 'department', value: 'R&D', quote: 'R&D' }] });
+    const { form } = verifyForm(raw, q, noHints);
+    assert.deepEqual([form.page, form.filters.map((f) => f.field)], ['', ['department']]);
+  });
+
+  it('drops a page the question does not name, and a page on a non-domain metric', () => {
+    const a = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', page: 'rnd', pageQuote: 'R&D page' }), 'how many domains are terminated', noHints);
+    assert.equal(a.form.page, '');
+    const b = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'people', metricQuote: 'people', page: 'rnd', pageQuote: 'r&d page' }), 'how many people on the r&d page', noHints);
+    assert.equal(b.form.page, '');
+  });
+
+  it('a follow-up keeps the previous page; a new question with its own subject does not', () => {
+    const previous = FormSchema.parse({ intent: 'metric', metric: 'in_rnd', metricQuote: 'in rnd', page: 'rnd', pageQuote: 'r&d tasks page' });
+    const prevQ = 'how many domains are in rnd on the r&d tasks page';
+    const follow = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated' }), 'how many are terminated', noHints, previous, prevQ);
+    assert.equal(follow.form.page, 'rnd');
+    const fresh = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated' }), 'how many domains are terminated', noHints, previous, prevQ);
+    assert.equal(fresh.form.page, '');
+  });
+
+  it('isFollowUp', () => {
+    assert.equal(isFollowUp('how many are terminated'), true);
+    assert.equal(isFollowUp('and for Ajay?'), true);
+    assert.equal(isFollowUp('list them'), true);
+    assert.equal(isFollowUp('how many domains are on hold'), false);
   });
 });

@@ -1,7 +1,7 @@
 /**
  * Builds the MongoDB pipeline for a checked form. Pure: no database access, so every shape is unit-tested.
  *
- *   [live records] [join the domain's task, if anything reads _task.*] [metric stages] [filters] [period]
+ *   [live records] [join the domain's task, if anything reads _task.*] [page stages] [metric stages] [filters] [period]
  *   then one of:  count  -> one $group with the row count, distinct tasks and the metric's measures
  *                 group  -> the same per value of the group-by field, largest first
  *                 list   -> the rows themselves (readable fields only)
@@ -49,6 +49,7 @@ const LIST_FIELDS: Record<string, Document> = {
 function readsTask(q: MetricQuery): boolean {
   if (q.metric.collection !== 'domains') return false;
   return Boolean(q.metric.needsTask)
+    || Boolean(q.page?.needsTask)
     || q.filters.some((f) => f.path.startsWith('_task.'))
     || Boolean(q.groupBy?.dim.path.startsWith('_task.'))
     || Boolean(q.groupByExtra?.some((g) => g.dim.path.startsWith('_task.')))
@@ -77,6 +78,7 @@ export function baseStages(q: MetricQuery, live: Document | undefined): Document
   const stages: Document[] = [];
   if (live) stages.push({ $match: live });
   if (readsTask(q)) stages.push(...JOIN_TASK);
+  if (q.page) stages.push(...q.page.stages);
   stages.push(...q.metric.stages);
   const clauses: Document[] = [];
   for (const f of q.filters) clauses.push({ [f.path]: filterCondition(f) });

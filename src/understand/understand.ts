@@ -4,19 +4,23 @@
  */
 import type { Config } from '../config.js';
 import { chatJson, type Message } from '../llm.js';
-import { METRICS } from '../metrics/catalog.js';
+import { METRICS, PAGES } from '../metrics/catalog.js';
 import { DIMENSIONS } from '../metrics/dimensions.js';
 import type { Dimension } from '../metrics/types.js';
 import { compactForm, FormSchema, formJsonSchema, type Form } from './form.js';
 import { describeHints, type Hints } from './hints.js';
 import { PERIOD_HELP } from './periods.js';
-import { shortlist } from './shortlist.js';
+import { likelyPage, shortlist } from './shortlist.js';
 
 const dimLine = (id: string, d: Dimension): string => `${id}${d.values ? ` [${d.values.join(' | ')}]` : d.hint ? ` (${d.hint})` : ''}`;
 const dimsText = (coll: keyof typeof DIMENSIONS): string => Object.entries(DIMENSIONS[coll]).map(([id, d]) => dimLine(id, d)).join('; ');
 
 function catalogText(): string {
   return METRICS.map((m) => `- ${m.id}: ${m.label} — ${m.aliases.slice(0, 6).join(', ')}`).join('\n');
+}
+
+function pagesText(): string {
+  return PAGES.map((p) => `- ${p.id}: ${p.label} — ${p.aliases.slice(0, 6).join(', ')}`).join('\n');
 }
 
 function extraDimsText(): string {
@@ -38,6 +42,9 @@ intent:
 METRICS (id: label — aliases)
 ${catalogText()}
 
+PAGES (id: label — aliases). Each dashboard page counts its own set of domains, so a status shows a different number per page.
+${pagesText()}
+
 FILTER / GROUP-BY FIELDS (field [allowed values] or (meaning))
 domain metrics: ${dimsText('domains')}
 task & escalation metrics: ${dimsText('tasks')}
@@ -53,17 +60,22 @@ ${extraDimsText()}
 RULES
 - Evidence quotes: for every value you fill, quote the exact words from the question that justify it — metricQuote for metric, quote inside each filter and record, groupByQuote for groupBy/timeBucket, periodQuote for period / from / to. If you cannot quote words from the question for a field, leave that field out.
 - metric: the metric whose label or alias matches the question's words. A status word picks its own metric ("on hold" -> on_hold, "QA pass" -> qa_pass), also when other filters are added (on_hold + a developer filter). "per status" / "status wise" -> total grouped by status.
+- page (domain metrics only): the dashboard page whose domains are counted, with pageQuote. The metric is what is counted within it: "terminated on the R&D page" -> page rnd + metric terminated; "total r&d domains" -> page rnd + metric total. Leave page out when the question names no page.
+- "R&D" means three different things: "in R&D" / "in rnd" as a status -> metric in_rnd; "R&D page", "R&D domains", "R&D tasks", "in rnd" next to another status ("domains in rnd that are terminated") -> page rnd; "R&D department" / "R&D team" -> filter department=R&D.
 - filters: only what the question says. Copy names, codes and values as written. Never add a person or project the question does not name. Default op is "eq"; use op "ne" for exclusions ("except", "not in"), "gt"/"gte"/"lt"/"lte" for numeric comparisons ("more than 2 delays" -> field:"delayedCount", op:"gte", value:"3"), "exists" ("yes"/"no") for missing/present fields, and "contains" for text substring match. If "Recognised in the question" lists a code, website, person, date or enum value, use it in filters or records.
 - groupBy / groupByExtra / timeBucket: "per X", "X wise", "by X", "for each X", "which X has the most/least" -> groupBy X; add groupByExtra for a second breakdown ("per TL per status"); "month by month", "per week", "daily trend" -> timeBucket (day|week|month|year) with groupByQuote; "top N" / "bottom N" -> limit N.
 - aggregates & having: use aggregates ([{fn:"sum"|"avg"|"min"|"max", field, quote}]) when asked for average/total/min/max of a numeric field; use having ([{metric:"count"|"rate"|..., op, value, quote}]) for post-group thresholds ("more than 5 domains").
 - show, sortBy & includeZero: "list", "which", "show me the …" -> list; otherwise count. Use sortBy "count_asc" / "rate_asc" (and includeZero: true when grouping by people so 0-count people appear) for "least", "lowest", "worst", "minimum"; "rate" for highest rate; "date_desc"/"date_asc" for latest/oldest lists.
 - period: one token (${PERIOD_HELP}), or from/to as YYYY-MM-DD (inclusive) for "between A and B". dateField only when the question names the date: completed, target (due), assigned, created, developerAssigned, taskAssigned, reopened, posted; else leave it empty.
 - Leave out every field the question does not ask for: no period, groupBy or filter "just in case". Never use "all" as a value.
-- A follow-up ("and for Ajay?", "what about last month", "list them") keeps the previous form and changes only what the new question changes.
+- A follow-up ("and for Ajay?", "what about last month", "list them", "how many are terminated") keeps the previous form, page included, and changes only what the new question changes.
 
 EXAMPLES (fields not shown are left out)
 how many websites are on hold for Rahul Shah -> {"intent":"metric","metric":"on_hold","metricQuote":"on hold","filters":[{"field":"developer","value":"Rahul Shah","quote":"Rahul Shah"}]}
 open domains of TL Neha Rao per status -> {"intent":"metric","metric":"open","metricQuote":"open domains","filters":[{"field":"tl","value":"Neha Rao","quote":"TL Neha Rao"}],"groupBy":"status","groupByQuote":"per status"}
+how many terminated domains are on the R&D tasks page -> {"intent":"metric","metric":"terminated","metricQuote":"terminated","page":"rnd","pageQuote":"R&D tasks page"}
+how many of the domains in rnd are submitted -> {"intent":"metric","metric":"submitted","metricQuote":"submitted","page":"rnd","pageQuote":"domains in rnd"}
+how many domains are in R&D -> {"intent":"metric","metric":"in_rnd","metricQuote":"in R&D"}
 how many projects were created in March 2026 -> {"intent":"metric","metric":"tasks","metricQuote":"projects","period":"2026-03","periodQuote":"in March 2026","dateField":"created"}
 how many domains are due between 1 jan 2026 and 10 jan 2026 -> {"intent":"metric","metric":"open","metricQuote":"domains","from":"2026-01-01","to":"2026-01-10","periodQuote":"between 1 jan 2026 and 10 jan 2026","dateField":"target"}
 how many developers are there -> {"intent":"metric","metric":"people","metricQuote":"developers","filters":[{"field":"role","value":"Developer","quote":"developers"}]}
@@ -93,6 +105,8 @@ export function userPrompt(input: UnderstandInput): string {
   if (hints) lines.push(`Recognised in the question: ${hints}`);
   const likely = shortlist(input.question);
   if (likely.length) lines.push(`Likely metrics (matched words): ${likely.map((c) => `${c.metric.id} ("${c.alias}")`).join(', ')}`);
+  const page = likelyPage(input.question);
+  if (page) lines.push(`Likely page (matched words): ${page.page.id} ("${page.alias}")`);
   lines.push(`Question: ${input.question}`);
   if (input.repair) lines.push(`Your form was ${JSON.stringify(compactForm(input.repair.form))} and it has a problem: ${input.repair.problem} Write the corrected form.`);
   return lines.join('\n');

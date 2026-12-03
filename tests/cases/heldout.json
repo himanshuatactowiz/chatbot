@@ -722,7 +722,8 @@
       },
       "form": {
         "intent": "metric",
-        "metric": "rnd_page"
+        "metric": "total",
+        "page": "rnd"
       }
     },
     {

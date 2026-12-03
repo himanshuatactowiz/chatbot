@@ -10,6 +10,7 @@ const period = (f: Form): string => `${f.period}|${f.from}|${f.to}|${f.dateField
 export const FORM_FIELDS: [string, (want: Form, got: Form) => boolean][] = [
   ['intent', (w, g) => w.intent === g.intent],
   ['metric', (w, g) => w.intent !== 'metric' || w.metric === g.metric],
+  ['page', (w, g) => w.intent !== 'metric' || w.page === g.page],
   ['filters', (w, g) => w.intent !== 'metric' || filters(w) === filters(g)],
   ['groupBy', (w, g) => w.intent !== 'metric' || w.groupBy === g.groupBy],
   ['show', (w, g) => w.intent !== 'metric' || Boolean(w.groupBy) || w.show === g.show],

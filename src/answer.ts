@@ -48,8 +48,13 @@ const pct = (a: number, b: number): string => (b ? `${(Math.round((a / b) * 1000
 
 const OP_TEXT: Record<string, string> = { eq: ': ', ne: ' != ', gt: ' > ', gte: ' >= ', lt: ' < ', lte: ' <= ', exists: ' is ', contains: ' ~ ' };
 
+/** The page a domain count belongs to: the one named, else the whole system. */
+export const pageLabel = (q: MetricQuery): string | undefined =>
+  (q.metric.collection !== 'domains' ? undefined : q.page ? q.page.label : 'whole system (Task page, Admin view)');
+
 export function understoodLine(q: MetricQuery): string {
-  const parts = [q.metric.label];
+  const page = pageLabel(q);
+  const parts = [...(page ? [`Page: ${page}`] : []), q.metric.label];
   for (const f of q.filters) parts.push(`${f.label}${OP_TEXT[f.op ?? 'eq'] ?? ': '}${f.shown.join(' or ')}`);
   if (q.period) parts.push(q.period.text);
   const gLabels = [...(q.groupBy ? [q.groupBy.dim.label] : []), ...(q.groupByExtra ?? []).map((g) => g.dim.label)];
@@ -96,12 +101,16 @@ function toMarkdown(a: Omit<Answer, 'text'>): string {
 
 export const finish = (a: Omit<Answer, 'text'>): Answer => ({ ...a, text: toMarkdown(a) });
 
-export function metricAnswer(q: MetricQuery, r: MetricResult, excluded: number): Answer {
+/** The same count on each dashboard page, for an answer whose question named no page. */
+export interface PageCount { label: string; rows: number }
+
+export function metricAnswer(q: MetricQuery, r: MetricResult, excluded: number, perPage: PageCount[] = []): Answer {
   const m = q.metric;
   const blocks: Block[] = [];
   const d = distinctOf(m);
   if (r.kind === 'count') {
     blocks.push({ type: 'text', text: `${m.label}: ${totalsLine(q, r)}` });
+    if (perPage.length) blocks.push({ type: 'text', text: `Same count per dashboard page: ${perPage.map((p) => `${p.label} **${fmt(p.rows)}**`).join(' · ')}` });
   } else if (r.kind === 'groups') {
     const gLabels = [...(q.groupBy ? [q.groupBy.dim.label] : []), ...(q.groupByExtra ?? []).map((g) => g.dim.label)];
     const groupLabel = gLabels.length
@@ -134,7 +143,9 @@ export function metricAnswer(q: MetricQuery, r: MetricResult, excluded: number):
   }
   const notes = [...q.notes];
   if (excluded && (m.collection === 'domains' || m.collection === 'qadatas')) notes.push(`${fmt(excluded)} domain records of deleted tasks are left out, as on the dashboard.`);
-  return finish({ kind: 'metric', understood: understoodLine(q), countedAs: `${m.description} (source: ${m.source})`, blocks, notes });
+  const rule = `${m.description} (source: ${m.source})`;
+  const countedAs = q.page ? `On the ${q.page.label}: ${q.page.description} (source: ${q.page.source}). Within it: ${rule}` : rule;
+  return finish({ kind: 'metric', understood: understoodLine(q), countedAs, blocks, notes });
 }
 
 export function recordAnswer(cards: Card[]): Answer {

@@ -16,7 +16,7 @@ const ESCALATION_DIMS: Record<string, Dimension> = {
 export const TASK_METRICS: Metric[] = [
   {
     ...task, id: 'tasks', label: 'Tasks (projects)',
-    aliases: ['total tasks', 'total task', 'all tasks', 'projects', 'project codes', 'tasks per department', 'r&d tasks', 'poc tasks', 'dashboard tasks', 'operations projects', 'tasks assigned', 'tasks created'],
+    aliases: ['total tasks', 'total task', 'all tasks', 'projects', 'project codes', 'tasks per department', 'poc tasks', 'dashboard tasks', 'operations projects', 'tasks assigned', 'tasks created'],
     description: 'Task records (one per project code), R&D and Operations. Date filter: the task assign date (the task page filter) unless another date is named.',
     source: 'tasks collection',
     stages: [],

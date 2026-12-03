@@ -9,15 +9,15 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Db, Document } from 'mongodb';
-import { clarifyAnswer, messageAnswer, metricAnswer, recordAnswer, type Answer } from './answer.js';
+import { clarifyAnswer, messageAnswer, metricAnswer, recordAnswer, type Answer, type PageCount } from './answer.js';
 import { loadConfig } from './config.js';
-import { METRICS } from './metrics/catalog.js';
-import { runMetric } from './metrics/run.js';
+import { METRICS, PAGES, WHOLE_SYSTEM } from './metrics/catalog.js';
+import { runMetric, type MetricResult } from './metrics/run.js';
 import { searchDocs } from './rag/search.js';
 import { recordCards, type RecordRef } from './records.js';
 import { ClarifyError, UnknownValueError, type Refs } from './refs.js';
 import type { StoredDoc } from './types.js';
-import { checkForm, FormProblem } from './understand/check.js';
+import { checkForm, FormProblem, type MetricQuery } from './understand/check.js';
 import type { Form } from './understand/form.js';
 import { findHints, type Hints } from './understand/hints.js';
 import { verifyForm } from './understand/verify.js';
@@ -77,6 +77,20 @@ function recordRefs(form: Form, hints: Hints | undefined): RecordRef[] {
 interface FormRun { answer: Answer; pipelines: Document[][] }
 
 /**
+ * When a domain count names no page, the same count on every other dashboard page (those above 0), so a number
+ * read off any page can be found in the answer: "Terminated 219 · R&D Tasks page 13".
+ */
+async function perPageCounts(ctx: Context, q: MetricQuery, r: MetricResult): Promise<PageCount[]> {
+  if (q.page || q.metric.collection !== 'domains' || r.kind !== 'count') return [];
+  const pages = PAGES.filter((p) => p.id !== WHOLE_SYSTEM);
+  const counts = await Promise.all(pages.map(async (page) => {
+    const { result } = await runMetric(ctx.db, ctx.refs, { ...q, page });
+    return { label: page.label, rows: result.kind === 'count' ? result.rows : 0 };
+  }));
+  return counts.filter((c) => c.rows > 0);
+}
+
+/**
  * Answers a filled form: everything after the model. Tests call this directly with a known form, so the metrics,
  * checks and answers are verified without a model.
  */
@@ -85,7 +99,7 @@ export async function answerForm(ctx: Context, form: Form, question: string, opt
     case 'metric': {
       const q = await checkForm(form, ctx.refs, opts.groundText ?? question);
       const { result, pipelines } = await runMetric(ctx.db, ctx.refs, q);
-      return { answer: metricAnswer(q, result, await ctx.refs.excludedCount()), pipelines };
+      return { answer: metricAnswer(q, result, await ctx.refs.excludedCount(), await perPageCounts(ctx, q, result)), pipelines };
     }
     case 'record': {
       const refs = recordRefs(form, opts.hints);

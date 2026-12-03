@@ -49,7 +49,6 @@ const TRUTH: Record<string, { filter?: Document; pipeline?: Document[] }> = {
   reopened: { pipeline: [T, { $match: { status: { $in: ['Reopened', 'YetToAssign', 'pending', 'in-progress', 'Under-Development', 'delayed'] }, ...REOPENED } }, { $count: 'n' }] },
   ever_reopened: { pipeline: [T, { $match: REOPENED }, { $count: 'n' }] },
   escalated: { pipeline: [T, { $unwind: '$t' }, { $match: { $expr: { $gt: [{ $size: { $filter: { input: { $ifNull: ['$t.escalations', []] }, as: 'e', cond: { $and: [{ $eq: ['$$e.status', 'Open'] }, { $in: ['$_id', { $ifNull: ['$$e.domainIds', []] }] }] } } } }, 0] } } }, { $count: 'n' }] },
-  rnd_page: { pipeline: [T, { $match: { $or: [{ 't.taskType': 'R&D' }, { status: 'in-R&D' }, { inRDCount: { $gt: 0 } }] } }, { $count: 'n' }] },
   feasible: { filter: FEASIBLE },
   not_feasible: { filter: { status: 'submitted', 'submission.feasible': { $nin: [true, 'true'] }, 'submission.partialFeasible': { $nin: [true, 'true'] } } },
   partially_feasible: { filter: { status: 'submitted', 'submission.feasible': { $nin: [true, 'true'] }, 'submission.partialFeasible': { $in: [true, 'true'] } } },

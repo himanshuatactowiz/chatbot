@@ -8,8 +8,8 @@
  *   ClarifyError /     the question itself is ambiguous or names something that doesn't exist; shown to the user
  *   UnknownValueError
  */
-import { datesOf, dimsOf, getMetric } from '../metrics/catalog.js';
-import type { DateField, Dimension, Metric } from '../metrics/types.js';
+import { datesOf, dimsOf, getMetric, getPage, PAGE_IDS } from '../metrics/catalog.js';
+import type { DateField, Dimension, Metric, Page } from '../metrics/types.js';
 import type { Refs } from '../refs.js';
 import type { Form } from './form.js';
 import { describePeriod, rangePeriod, resolvePeriod, type Period } from './periods.js';
@@ -26,6 +26,8 @@ export interface ResolvedHaving { field: string; label: string; op: HavingOp; va
 
 export interface MetricQuery {
   metric: Metric;
+  /** The dashboard page named in the question; absent = whole system, not named. */
+  page?: Page;
   filters: ResolvedFilter[];
   groupBy?: { id: string; dim: Dimension };
   groupByExtra?: { id: string; dim: Dimension }[];
@@ -55,6 +57,12 @@ function grounded(value: string, text: string): boolean {
 export async function checkForm(form: Form, refs: Refs, groundText: string): Promise<MetricQuery> {
   const metric = getMetric(form.metric);
   if (!metric) throw new FormProblem(form.metric ? `"${form.metric}" is not a metric id.` : 'intent is "metric" but no metric was chosen.');
+  let page: Page | undefined;
+  if (form.page) {
+    page = getPage(form.page);
+    if (!page) throw new FormProblem(`"${form.page}" is not a page id. Pages: ${PAGE_IDS.join(', ')}.`);
+    if (metric.collection !== 'domains') throw new FormProblem(`page "${form.page}" counts domains, but metric ${metric.id} does not; leave page out.`);
+  }
   const dims = dimsOf(metric);
   const allowed = Object.keys(dims).join(', ');
   const notes: string[] = [];
@@ -168,6 +176,7 @@ export async function checkForm(form: Form, refs: Refs, groundText: string): Pro
 
   return {
     metric,
+    ...(page ? { page } : {}),
     filters,
     ...(groupBy ? { groupBy } : {}),
     ...(groupByExtra.length ? { groupByExtra } : {}),

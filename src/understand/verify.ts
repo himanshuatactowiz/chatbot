@@ -49,6 +49,28 @@ export function quoteIn(quote: string, question: string, previousQuestion?: stri
   return false;
 }
 
+const SUBJECT_WORDS = /\b(domains?|tasks?|websites?|sites?|projects?|records?|everything|overall|whole|all)\b/i;
+const FOLLOW_UP_WORDS = /^\s*(and|what about|how about|also|now|then|same)\b|\b(them|those|these|of them|out of)\b/i;
+
+/** A question that leans on the previous one: it starts like a follow-up or names no subject of its own. */
+export const isFollowUp = (question: string): boolean => FOLLOW_UP_WORDS.test(question) || !SUBJECT_WORDS.test(question);
+
+const DEPARTMENT_WORDS = /\b(department|dept|team)\b/i;
+
+/**
+ * "R&D" on a domain question means the R&D Tasks page, not a filter, in two cases:
+ *  - department = R&D when the question never says department / dept / team ("terminated r&d domains");
+ *  - status = in-R&D next to a metric that sets another status ("domains in rnd that are terminated"): a domain
+ *    has one status, so "in R&D" there names the page whose domains are counted.
+ */
+function rndAsPage(x: Filter, question: string, prevQ: string | undefined, otherStatusMetric: boolean): boolean {
+  if ((x.op ?? 'eq') !== 'eq') return false;
+  const v = compact(x.value);
+  if (x.field === 'department' && v === 'r&d') return !DEPARTMENT_WORDS.test(`${question} ${prevQ ?? ''}`);
+  if (x.field === 'status' && v === 'inr&d') return otherStatusMetric;
+  return false;
+}
+
 export interface Verified { form: Form; fixes: string[]; problem?: string }
 
 export function verifyForm(raw: Form, question: string, hints: Hints, previous?: Form, previousQuestion?: string): Verified {
@@ -56,7 +78,7 @@ export function verifyForm(raw: Form, question: string, hints: Hints, previous?:
   const fixes: string[] = [];
   const prevQ = previousQuestion;
 
-  const same = (k: 'metric' | 'period' | 'from' | 'to' | 'groupBy' | 'timeBucket' | 'dateField'): boolean => Boolean(previous && f[k] && previous[k] === f[k]);
+  const same = (k: 'metric' | 'page' | 'period' | 'from' | 'to' | 'groupBy' | 'timeBucket' | 'dateField'): boolean => Boolean(previous && f[k] && previous[k] === f[k]);
   const inPreviousFilter = (x: Filter): boolean => Boolean(previous?.filters.some((p) => p.field === x.field && (p.op ?? 'eq') === (x.op ?? 'eq') && compact(p.value) === compact(x.value)));
   const inPreviousRecord = (r: Form['records'][number]): boolean => Boolean(previous?.records.some((p) => p.kind === r.kind && compact(p.key) === compact(r.key)));
 
@@ -82,12 +104,33 @@ export function verifyForm(raw: Form, question: string, hints: Hints, previous?:
 
     const metric = getMetric(f.metric);
     const dims = metric ? dimsOf(metric) : {};
+    const countsDomains = metric?.collection === 'domains';
+
+    // 2b. Page: must quote the question (or be carried over unchanged), and only domain metrics have one.
+    if (f.page && !countsDomains) {
+      fixes.push(`dropped page "${f.page}" (${metric?.label ?? (f.metric || 'no metric')} does not count domains)`);
+      f.page = ''; f.pageQuote = '';
+    } else if (f.page && !same('page') && !quoteIn(f.pageQuote, question, prevQ)) {
+      fixes.push(`dropped page "${f.page}" (quote "${f.pageQuote}" not in question)`);
+      f.page = ''; f.pageQuote = '';
+    }
+
+    // 2c. A follow-up keeps the previous page ("how many are terminated" after an R&D page question).
+    if (!f.page && countsDomains && previous?.page && isFollowUp(question)) {
+      fixes.push(`kept page "${previous.page}" from the previous question`);
+      f.page = previous.page; f.pageQuote = previous.pageQuote;
+    }
 
     // 3. Filters: each filter must quote the question (or come from previous form).
     const setsStatus = Boolean(metric?.stages.some((s) => '$match' in s && typeof s['$match'] === 'object' && s['$match'] !== null && 'status' in s['$match']));
     const keptFilters: Filter[] = [];
     for (const x of f.filters) {
       if (!x.value.trim()) continue;
+      if (countsDomains && !f.page && rndAsPage(x, question, prevQ, Boolean(setsStatus && metric?.id !== 'in_rnd'))) {
+        fixes.push(`filter ${x.field}="${x.value}" -> page rnd (R&D here means the R&D Tasks page)`);
+        f.page = 'rnd'; f.pageQuote = x.quote;
+        continue;
+      }
       if (x.field === 'status' && setsStatus) {
         fixes.push(`dropped redundant filter status="${x.value}" (${metric?.label ?? f.metric} already sets status)`);
         continue;
@@ -203,7 +246,7 @@ function checkHintsUsed(f: Form, hints: Hints): string | undefined {
       return `The question names ${hints.dates.join(', ')}, but your form has no period. Set period or from/to.`;
     }
     const usedText = [
-      f.metricQuote, f.groupBy, f.groupByQuote,
+      f.metricQuote, f.pageQuote, f.groupBy, f.groupByQuote,
       ...f.filters.flatMap((x) => [x.field, x.value, x.quote]),
     ].join(' ');
     for (const e of hints.enums) {

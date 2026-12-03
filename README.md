@@ -112,7 +112,6 @@ a status or rule count domains (as the dashboard does) and also give the number 
 | `reopened` | Reopened | Reopened domains not yet submitted: reopened (status Reopened, a reopened copy, earlier submissions kept, or its task created by a reopen) and status Reopened, YetToAssign, pending, in-progress, Under-Development or delayed. | reopened, reopened tasks, reopened domains, reopen |
 | `ever_reopened` | Ever reopened | Domains that were reopened at some point, whatever their status now. | ever reopened, reopened at any time, reopened before, reopen history, were reopened |
 | `escalated` | Escalated | Domains covered by an Open escalation on their task. | escalated, escalated tasks, escalated domains, escalations apply, have open escalations |
-| `rnd_page` | R&D Tasks page | Domains of an R&D-type task, or in status in-R&D, or moved to R&D at some point (inRDCount > 0). | r&d tasks page, r&d page, moved to r&d, went to r&d, r&d work |
 | `feasible` | Feasible (submitted) | Submitted domains whose submission says feasible (also the Sales Outcomes page scope; filter or group by sales outcome for its cards). | feasible, feasible domains, feasible tasks, submitted feasible, sales outcomes |
 | `not_feasible` | Not feasible | Submitted domains whose submission says not feasible and that are not partially feasible. | not feasible, infeasible, not possible, feasible no |
 | `partially_feasible` | Partially feasible | Submitted domains not fully feasible but marked partially feasible. | partially feasible, partial feasible, partly feasible |
@@ -130,12 +129,33 @@ a status or rule count domains (as the dashboard does) and also give the number 
 | `developer_summary` | Developer summary | One row per developer per domain. Submitted; delayed = submitted and delayed or completed late; R&D completed = submitted and an R&D task or moved to R&D; iterations = the domain was rejected back to that developer at least once. Date filter: the developer assign date. | developer summary, dev summary, developer work summary, iterations, rejections per developer |
 | `kpi_submitted` | KPI submitted domains | Developer KPI inputs: submitted domains of R&D-department tasks, by KPI category: R&D (moved to R&D), POC (POC task) or Feasibility (any other). Date filter: the completion date. The KPI score itself is only on the KPI page. | kpi, kpi count, kpi domains, feasibility count, poc count |
 
+### Dashboard pages
+
+Each dashboard page counts its own set of domains, so a status card shows a different number on each page
+(Terminated: 224 on the Task page, 13 on the R&D Tasks page). The form has a `page` next to the `metric`:
+an answer is **page × metric × filters**, and the page's rule runs before the metric's (`src/metrics/pages.ts`).
+
+| Page | Its domains |
+| --- | --- |
+| `task` | every domain (Task page, Admin view): the default when no page is named |
+| `rnd` | R&D-type task, or status in-R&D, or moved to R&D at some point |
+| `rnd_submitted` | submitted, and R&D-type task or moved to R&D |
+| `feasible` / `not_feasible` / `partial_feasible` | submitted, by feasibility |
+
+- A question that names no page gets the whole-system number plus a line with the same count on every other page.
+- "in R&D" next to another status ("domains in rnd that are terminated") and "R&D" without the word department
+  mean the R&D Tasks page; "R&D department" stays a department filter.
+- A follow-up that names no subject of its own ("how many are terminated") keeps the previous page.
+- Role-based views (a Head's department, a Developer's own domains) are not mirrored: the bot counts like an Admin.
+- `tests/pages.test.ts` runs each page's pipeline, copied from the dashboard backend, and checks that the bot's
+  per-status counts are identical. When the dashboard changes a page, update both that pipeline and `pages.ts`.
+
 ## Layout
 
 ```
 src/
   main.ts  ask.ts  answer.ts  records.ts  refs.ts  repl.ts  config.ts  db.ts  llm.ts
-  metrics/     types, dimensions, catalog, domains, tasks, reports, build (pure), run
+  metrics/     types, dimensions, catalog, pages, domains, tasks, reports, build (pure), run
   understand/  form (schema), hints, shortlist, understand (prompt + model call), check, periods
   rag/         document-search index (build, sync, search)
   server/      HTTP + SSE server, sessions (follow-ups keep the last form), chat logs

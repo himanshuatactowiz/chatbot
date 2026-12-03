@@ -4,6 +4,7 @@
  * and the number of distinct tasks they belong to.
  */
 import type { Document } from 'mongodb';
+import { FEASIBLE_MATCH, NOT_FEASIBLE_MATCH, PARTIAL_FEASIBLE_MATCH } from './pages.js';
 import type { Metric } from './types.js';
 
 const PAGE = 'backend/controllers/taskController.js getTaskPageStats';
@@ -21,7 +22,7 @@ const statusCard = (id: string, label: string, status: string, aliases: string[]
 const CURRENTLY_DELAYED_STATUSES = ['delayed', 'in-progress', 'Under-Development', 'Submitted For QA', 'ReviewPending', 'QA Pass', 'QA Fail', 'QA Doubt', 'QA Running', 'QA Pending', 'QA Reject'];
 const REOPENED_ACTIVE_STATUSES = ['Reopened', 'YetToAssign', 'pending', 'in-progress', 'Under-Development', 'delayed'];
 const REOPENED_ANY: Document = { $or: [{ status: 'Reopened' }, { reopenedFrom: { $ne: null } }, { 'previousSubmittedInfo.0': { $exists: true } }, { '_task.reopenReference.taskId': { $ne: null } }] };
-const FEASIBLE = { status: 'submitted', 'submission.feasible': { $in: [true, 'true'] } };
+const FEASIBLE = FEASIBLE_MATCH;
 const bothDates = (cmp: '$gt' | '$lte'): Document => ({ $and: [{ $eq: [{ $type: '$completeDate' }, 'date'] }, { $eq: [{ $type: '$targetDate' }, 'date'] }, { [cmp]: ['$completeDate', '$targetDate'] }] });
 
 export const DOMAIN_METRICS: Metric[] = [
@@ -109,13 +110,6 @@ export const DOMAIN_METRICS: Metric[] = [
     stages: [{ $match: { $expr: { $gt: [{ $size: { $filter: { input: { $ifNull: ['$_task.escalations', []] }, as: 'e', cond: { $and: [{ $eq: ['$$e.status', 'Open'] }, { $in: ['$_id', { $ifNull: ['$$e.domainIds', []] }] }] } } } }, 0] } } }],
   },
   {
-    ...base, id: 'rnd_page', label: 'R&D Tasks page', needsTask: true,
-    aliases: ['r&d tasks page', 'r&d page', 'moved to r&d', 'went to r&d', 'r&d work', 'in r&d ever'],
-    description: 'Domains of an R&D-type task, or in status in-R&D, or moved to R&D at some point (inRDCount > 0).',
-    source: 'backend/controllers/feasibleController.js getRDTaskPageStats',
-    stages: [{ $match: { $or: [{ '_task.taskType': 'R&D' }, { status: 'in-R&D' }, { inRDCount: { $gt: 0 } }] } }],
-  },
-  {
     ...base, id: 'feasible', label: 'Feasible (submitted)',
     aliases: ['feasible', 'feasible domains', 'feasible tasks', 'submitted feasible', 'sales outcomes', 'sales outcome', 'in discussion', 'lost', 'client rejected'],
     description: 'Submitted domains whose submission says feasible (also the Sales Outcomes page scope; filter or group by sales outcome for its cards).',
@@ -127,14 +121,14 @@ export const DOMAIN_METRICS: Metric[] = [
     aliases: ['not feasible', 'infeasible', 'not possible', 'feasible no'],
     description: 'Submitted domains whose submission says not feasible and that are not partially feasible.',
     source: 'backend/controllers/feasibleController.js getNotFeasibleTasks',
-    stages: [{ $match: { status: 'submitted', 'submission.feasible': { $nin: [true, 'true'] }, 'submission.partialFeasible': { $nin: [true, 'true'] } } }],
+    stages: [{ $match: NOT_FEASIBLE_MATCH }],
   },
   {
     ...base, id: 'partially_feasible', label: 'Partially feasible',
     aliases: ['partially feasible', 'partial feasible', 'partly feasible'],
     description: 'Submitted domains not fully feasible but marked partially feasible.',
     source: 'backend/controllers/feasibleController.js getNotFeasibleTasks?partial=true',
-    stages: [{ $match: { status: 'submitted', 'submission.feasible': { $nin: [true, 'true'] }, 'submission.partialFeasible': { $in: [true, 'true'] } } }],
+    stages: [{ $match: PARTIAL_FEASIBLE_MATCH }],
   },
   {
     ...base, id: 'no_sales_outcome', label: 'No sales outcome yet',
