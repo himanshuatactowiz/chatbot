@@ -1,56 +1,34 @@
-import { randomUUID } from 'node:crypto';
-import type { Turn, TurnMeta } from '../graph/graph.js';
+/**
+ * In-memory chat sessions: each keeps the last question and its form, so a follow-up ("and for Ajay?") starts from
+ * it. Nothing is written to disk; a restart clears everything.
+ */
+import type { Previous } from '../ask.js';
 
-const MAX_TURNS = 12; // messages kept (6 exchanges)
 const TTL_MS = 2 * 60 * 60 * 1000;
 
-interface Session { turns: Turn[]; lastUsed: number }
-
-/** In-memory only: nothing is written to disk, and a server restart clears everything. */
 export class Sessions {
-  private readonly map = new Map<string, Session>();
+  private readonly map = new Map<string, { previous?: Previous; at: number }>();
 
-  constructor() {
-    setInterval(() => this.sweep(), 10 * 60 * 1000).unref();
-  }
+  constructor() { setInterval(() => this.sweep(), 10 * 60 * 1000).unref(); }
 
-  static newId(): string {
-    return randomUUID();
-  }
+  previous(id: string): Previous | undefined { return this.map.get(id)?.previous; }
 
-  history(id: string): Turn[] {
-    const s = this.map.get(id);
-    if (s) s.lastUsed = Date.now();
-    return s ? [...s.turns] : [];
-  }
+  set(id: string, previous: Previous | undefined): void { this.map.set(id, { ...(previous ? { previous } : {}), at: Date.now() }); }
 
-  /** `meta` (the answer's queries and a result digest) lets the planner build on this answer in follow-ups. */
-  add(id: string, user: string, assistant: string, meta?: TurnMeta): void {
-    const s = this.map.get(id) ?? { turns: [], lastUsed: Date.now() };
-    s.turns.push({ role: 'user', content: user }, { role: 'assistant', content: assistant, ...(meta ? { meta } : {}) });
-    s.turns = s.turns.slice(-MAX_TURNS);
-    s.lastUsed = Date.now();
-    this.map.set(id, s);
-  }
-
-  clear(id: string): void {
-    this.map.delete(id);
-  }
+  clear(id: string): void { this.map.delete(id); }
 
   private sweep(): void {
     const cutoff = Date.now() - TTL_MS;
-    for (const [id, s] of this.map) if (s.lastUsed < cutoff) this.map.delete(id);
+    for (const [id, s] of this.map) if (s.at < cutoff) this.map.delete(id);
   }
 }
 
-/** Runs jobs one at a time (a CPU-only local model can't serve several questions at once). */
+/** Runs questions one at a time (a local model serves one question at a time). */
 export class Queue {
   private tail: Promise<unknown> = Promise.resolve();
   private waiting = 0;
 
-  get length(): number {
-    return this.waiting;
-  }
+  get length(): number { return this.waiting; }
 
   run<T>(job: () => Promise<T>): Promise<T> {
     this.waiting++;

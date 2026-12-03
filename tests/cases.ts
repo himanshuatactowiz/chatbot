@@ -18,12 +18,16 @@
  *   {"clarify":    true}  / {"refuse": true}                   must ask or decline, never state a guessed number
  *   {"all":        [expect, ...]}                              every sub-expectation must hold
  * Inside filters / pipelines: {"$taskCode": "RD-655"} -> the task's _id, {"$userName": "A B"} -> the user's _id,
- * {"$now": true} -> now, {"$day": "2026-11-29"} -> that day 00:00 UTC.
+ * {"$now": true} -> now, {"$day": "2026-11-29"} -> that day 00:00 UTC, {"$monthStart": -1} -> first day of last month.
+ *
+ * form (optional): the form the model should fill. tests/forms.ts compares the model's form with it; tests/answers.ts
+ * answers it directly (no model) and checks `expect`, which verifies the metric catalog on its own.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ObjectId, type Db, type Document } from 'mongodb';
-import type { QueryEngine } from '../src/analytics/engine.js';
+import type { Refs } from '../src/refs.js';
+import type { Form } from '../src/understand/form.js';
 import { live } from './live.js';
 
 export type CaseStatus = 'active' | 'awaiting-definition' | 'awaiting-expectation';
@@ -46,6 +50,8 @@ export interface FileCase {
   owner?: 'bot' | 'qa' | 'definition';
   note?: string;
   expect?: FileExpect;
+  /** The form the model should fill for this question (tests/forms.ts); tests/answers.ts answers it without a model. */
+  form?: Partial<Form>;
 }
 
 interface CaseFile { source?: string; cases: FileCase[] }
@@ -72,7 +78,7 @@ export class CaseEvaluator {
   private userIds: Map<string, string> | undefined;
   private taskCodes: Map<string, string> | undefined;
 
-  constructor(private readonly db: Db, private readonly engine: QueryEngine) {}
+  constructor(private readonly db: Db, private readonly refs: Refs) {}
 
   async check(expect: FileExpect, answer: string): Promise<Verdict> {
     if ('all' in expect) {
@@ -91,7 +97,7 @@ export class CaseEvaluator {
       return { ok: numbersIn(answer).includes(want), detail: `expected ${want}` };
     }
     if ('countBoth' in expect) {
-      const live0 = await live(this.engine, 'domains', await this.resolve(expect.countBoth.filter ?? {}) as Document);
+      const live0 = await live(this.refs, 'domains', await this.resolve(expect.countBoth.filter ?? {}) as Document);
       const stages = [{ $match: live0 }, ...(await this.resolve(expect.countBoth.pipeline ?? []) as Document[]),
         { $group: { _id: null, rows: { $sum: 1 }, tasks: { $addToSet: '$taskId' } } }];
       const r = (await this.db.collection('domains').aggregate(stages).toArray())[0];
@@ -100,7 +106,7 @@ export class CaseEvaluator {
       return { ok: nums.includes(rows) && nums.includes(tasks), detail: `expected ${rows} domains and ${tasks} tasks` };
     }
     const { collection, filter, fields } = expect.values;
-    const docs = await this.db.collection(collection).find(await live(this.engine, collection, await this.resolve(filter) as Document)).limit(50).toArray();
+    const docs = await this.db.collection(collection).find(await live(this.refs, collection, await this.resolve(filter) as Document)).limit(50).toArray();
     const wanted = new Set<string>();
     for (const d of docs) for (const f of fields) for (const v of await this.readable(pick(d, f))) wanted.add(v);
     if (!wanted.size) return { ok: false, detail: `test data problem: no stored ${fields.join(', ')} for ${JSON.stringify(filter)}` };
@@ -114,13 +120,13 @@ export class CaseEvaluator {
   private async count(collection: string, filter?: Document, pipeline?: Document[]): Promise<number> {
     if (pipeline) {
       const p = await this.resolve(pipeline) as Document[];
-      const clause = await live(this.engine, collection, {});
+      const clause = await live(this.refs, collection, {});
       const stages = Object.keys(clause).length ? [{ $match: clause }, ...p] : p;
       const rows = await this.db.collection(collection).aggregate(stages).toArray();
       const first = rows[0];
       return first ? Number(Object.values(first).find((v) => typeof v === 'number') ?? 0) : 0;
     }
-    return this.db.collection(collection).countDocuments(await live(this.engine, collection, await this.resolve(filter ?? {}) as Document));
+    return this.db.collection(collection).countDocuments(await live(this.refs, collection, await this.resolve(filter ?? {}) as Document));
   }
 
   /** Test-side helpers ($taskCode, $userName, $now, $day) -> real values. */
@@ -143,6 +149,7 @@ export class CaseEvaluator {
       }
       if (k === '$now') return new Date();
       if (k === '$day') return new Date(`${String(x)}T00:00:00Z`);
+      if (k === '$monthStart') { const n = new Date(); return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + Number(x), 1)); }
     }
     const out: Document = {};
     for (const [k, x] of Object.entries(o)) out[k] = await this.resolve(x);

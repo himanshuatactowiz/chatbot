@@ -13,6 +13,10 @@
             "status": "submitted"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted"
       }
     },
     {
@@ -27,6 +31,10 @@
             "status": "YetToAssign"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "yet_to_assign"
       }
     },
     {
@@ -42,6 +50,10 @@
             "status": "ReviewPending"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "review_pending"
       }
     },
     {
@@ -56,6 +68,10 @@
             "status": "Terminated"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "terminated"
       }
     },
     {
@@ -70,6 +86,10 @@
             "status": "in-R&D"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "in_rnd"
       }
     },
     {
@@ -84,6 +104,10 @@
             "status": "QA Running"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_running"
       }
     },
     {
@@ -98,6 +122,10 @@
             "status": "QA Pass"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_pass"
       }
     },
     {
@@ -112,6 +140,10 @@
             "status": "QA Doubt"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_doubt"
       }
     },
     {
@@ -133,6 +165,10 @@
             "postedToClient": true
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "project_posted"
       }
     },
     {
@@ -178,6 +214,10 @@
             }
           ]
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "ever_reopened"
       }
     },
     {
@@ -205,6 +245,10 @@
             }
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "not_feasible"
       }
     },
     {
@@ -232,6 +276,10 @@
             }
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "partially_feasible"
       }
     },
     {
@@ -254,6 +302,10 @@
             "salesOutcome": null
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "no_sales_outcome"
       }
     },
     {
@@ -276,6 +328,16 @@
             "salesOutcome": "In discussion"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "feasible",
+        "filters": [
+          {
+            "field": "salesOutcome",
+            "value": "In discussion"
+          }
+        ]
       }
     },
     {
@@ -298,6 +360,16 @@
             "salesOutcome": "Lost"
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "feasible",
+        "filters": [
+          {
+            "field": "salesOutcome",
+            "value": "Lost"
+          }
+        ]
       }
     },
     {
@@ -336,6 +408,10 @@
             }
           ]
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "rnd_page"
       }
     },
     {
@@ -365,6 +441,10 @@
             ]
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted_on_time"
       }
     },
     {
@@ -397,6 +477,16 @@
             ]
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted_on_time",
+        "filters": [
+          {
+            "field": "developer",
+            "value": "Ajay Chauhan"
+          }
+        ]
       }
     },
     {
@@ -446,6 +536,16 @@
             ]
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted_delayed",
+        "filters": [
+          {
+            "field": "developer",
+            "value": "Ajay Chauhan"
+          }
+        ]
       }
     },
     {
@@ -473,6 +573,16 @@
             }
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "developer_summary",
+        "filters": [
+          {
+            "field": "developer",
+            "value": "Ajay Chauhan"
+          }
+        ]
       }
     },
     {
@@ -520,6 +630,16 @@
             }
           ]
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "developer_summary",
+        "filters": [
+          {
+            "field": "developer",
+            "value": "Ajay Chauhan"
+          }
+        ]
       }
     },
     {
@@ -569,6 +689,17 @@
             }
           ]
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "kpi_submitted",
+        "filters": [
+          {
+            "field": "kpiCategory",
+            "value": "POC"
+          }
+        ],
+        "period": "2026-10"
       }
     },
     {
@@ -601,6 +732,16 @@
             }
           ]
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "filters": [
+          {
+            "field": "tl",
+            "value": "Vaibhav Kot"
+          }
+        ]
       }
     },
     {
@@ -626,6 +767,13 @@
             "status"
           ]
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "groupBy": "status",
+        "period": "2026-11",
+        "dateField": "assigned"
       }
     },
     {
@@ -651,6 +799,10 @@
             }
           ]
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "open_escalations"
       }
     },
     {
@@ -673,6 +825,12 @@
             }
           }
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "from": "2026-11-01",
+        "to": "2026-11-15"
       }
     },
     {
@@ -873,6 +1031,16 @@
             }
           ]
         }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_rounds",
+        "filters": [
+          {
+            "field": "qaPerson",
+            "value": "Khushbu Kumari"
+          }
+        ]
       }
     },
     {
@@ -883,6 +1051,9 @@
       "note": "TMS dashboard: no card or report called \"stuck\": the bot must ask which status / rule is meant",
       "expect": {
         "clarify": true
+      },
+      "form": {
+        "intent": "clarify"
       }
     },
     {
@@ -893,6 +1064,9 @@
       "note": "TMS dashboard: no priority / criticality field in the TMS: the bot must ask or say so",
       "expect": {
         "clarify": true
+      },
+      "form": {
+        "intent": "clarify"
       }
     }
   ]

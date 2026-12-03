@@ -1,0 +1,149 @@
+/**
+ * Domain metrics: the TMS dashboard's task page cards and lists (D:/work/ACT-TMS-Dashboard, read-only).
+ * A domain is one website under a task; the dashboard counts domain rows, so every answer gives the domain count
+ * and the number of distinct tasks they belong to.
+ */
+import type { Document } from 'mongodb';
+import type { Metric } from './types.js';
+
+const PAGE = 'backend/controllers/taskController.js getTaskPageStats';
+const base = { collection: 'domains', defaultDate: 'taskAssigned', unit: 'domains' } as const;
+
+/** Cards that count one exact status. */
+const statusCard = (id: string, label: string, status: string, aliases: string[], extra = ''): Metric => ({
+  ...base, id, label, aliases,
+  description: `Domains whose status is exactly "${status}"${extra}.`,
+  source: `${PAGE}: ${label}`,
+  stages: [{ $match: { status } }],
+});
+
+/** Statuses counted by "Currently In Delay" (utils/response.js CURRENTLY_DELAYED_STATUSES). */
+const CURRENTLY_DELAYED_STATUSES = ['delayed', 'in-progress', 'Under-Development', 'Submitted For QA', 'ReviewPending', 'QA Pass', 'QA Fail', 'QA Doubt', 'QA Running', 'QA Pending', 'QA Reject'];
+const REOPENED_ACTIVE_STATUSES = ['Reopened', 'YetToAssign', 'pending', 'in-progress', 'Under-Development', 'delayed'];
+const REOPENED_ANY: Document = { $or: [{ status: 'Reopened' }, { reopenedFrom: { $ne: null } }, { 'previousSubmittedInfo.0': { $exists: true } }, { '_task.reopenReference.taskId': { $ne: null } }] };
+const FEASIBLE = { status: 'submitted', 'submission.feasible': { $in: [true, 'true'] } };
+const bothDates = (cmp: '$gt' | '$lte'): Document => ({ $and: [{ $eq: [{ $type: '$completeDate' }, 'date'] }, { $eq: [{ $type: '$targetDate' }, 'date'] }, { [cmp]: ['$completeDate', '$targetDate'] }] });
+
+export const DOMAIN_METRICS: Metric[] = [
+  {
+    ...base, id: 'total', label: 'All domains',
+    aliases: ['total', 'all domains', 'total domains', 'all websites', 'dashboard total', 'per status', 'status wise'],
+    description: 'Every domain of an existing task (the dashboard Total card).',
+    source: `${PAGE}: total`,
+    stages: [],
+  },
+  {
+    ...base, id: 'open', label: 'Open domains',
+    aliases: ['open', 'open domains', 'open tasks', 'active domains', 'not finished', 'unfinished', 'still open', 'not completed', 'yet to be done', 'due'],
+    description: 'Every domain not finished: status is neither submitted nor Terminated (chatbot definition; the dashboard has no Open card).',
+    source: 'chatbot definition',
+    stages: [{ $match: { status: { $nin: ['submitted', 'Terminated'] } } }],
+  },
+  statusCard('pending', 'Pending', 'pending', ['pending', 'pending tasks', 'pending domains'], ' (not every unfinished domain: that is "open")'),
+  statusCard('in_progress', 'In-Progress', 'in-progress', ['in progress', 'in-progress', 'inprogress']),
+  statusCard('delayed', 'Delayed', 'delayed', ['delayed', 'delayed status', 'delayed card'], ' (the Delayed card; everything late right now is "currently in delay")'),
+  statusCard('under_development', 'Under Development', 'Under-Development', ['under development', 'under-development', 'in development', 'being developed']),
+  statusCard('review_pending', 'Review Pending', 'ReviewPending', ['review pending', 'pending review', 'waiting for review', 'in review']),
+  statusCard('yet_to_assign', 'Yet To Assign', 'YetToAssign', ['yet to assign', 'unassigned', 'not assigned yet']),
+  statusCard('in_rnd', 'In-R&D', 'in-R&D', ['in r&d', 'in-r&d', 'r&d status', 'in rnd', 'in research']),
+  statusCard('on_hold', 'On-Hold', 'On-Hold', ['on hold', 'on-hold', 'onhold', 'paused']),
+  statusCard('terminated', 'Terminated', 'Terminated', ['terminated', 'cancelled', 'canceled']),
+  statusCard('submitted', 'Submitted', 'submitted', ['submitted', 'delivered', 'completed domains', 'done']),
+  statusCard('qa_pass', 'QA Pass', 'QA Pass', ['qa pass', 'qa passed', 'passed qa']),
+  statusCard('qa_fail', 'QA Fail', 'QA Fail', ['qa fail', 'qa failed', 'failed qa']),
+  statusCard('qa_doubt', 'QA Doubt', 'QA Doubt', ['qa doubt']),
+  statusCard('qa_running', 'QA Running', 'QA Running', ['qa running', 'in qa']),
+  statusCard('qa_pending', 'QA Pending', 'QA Pending', ['qa pending', 'waiting for qa']),
+  statusCard('qa_reject', 'QA Reject', 'QA Reject', ['qa reject', 'qa rejected']),
+  {
+    ...base, id: 'currently_delayed', label: 'Currently in delay',
+    aliases: ['currently in delay', 'currently delayed', 'overdue', 'running late', 'behind schedule', 'late right now', 'past target date', 'past due', 'in delay'],
+    description: 'Domains in an active status (delayed, in-progress, Under-Development, Submitted For QA, ReviewPending or a QA status) AND (status delayed OR delayed at least once OR target date passed).',
+    source: 'backend/utils/response.js currentlyDelayedExpr + CURRENTLY_DELAYED_STATUSES',
+    stages: [{ $match: { status: { $in: CURRENTLY_DELAYED_STATUSES }, $or: [{ status: 'delayed' }, { delayedCount: { $gte: 1 } }, { $expr: { $and: [{ $eq: [{ $type: '$targetDate' }, 'date'] }, { $lt: ['$targetDate', '$$NOW'] }] } }] } }],
+  },
+  {
+    ...base, id: 'submitted_delayed', label: 'Submitted delayed',
+    aliases: ['submitted delayed', 'submitted late', 'delivered late', 'completed late', 'submit late', 'submitted after target date'],
+    description: 'Submitted domains with a developer that were delayed at some point OR completed after their target date.',
+    source: `${PAGE}: submittedDelayed`,
+    stages: [{ $match: { status: 'submitted', 'developers.0': { $exists: true }, $or: [{ delayedCount: { $gte: 1 } }, { $expr: bothDates('$gt') }] } }],
+  },
+  {
+    ...base, id: 'submitted_on_time', label: 'Submitted on time',
+    aliases: ['on time', 'on-time', 'submitted on time', 'delivered on time', 'completed on time', 'within target date', 'submit on time'],
+    description: 'Submitted domains never delayed (delayedCount 0) and completed on or before their target date (or with no target date).',
+    source: 'backend/controllers/performanceController.js getPerformanceReport: isOnTime',
+    stages: [{ $match: { status: 'submitted', delayedCount: 0, $or: [{ targetDate: null }, { $expr: { $lte: ['$completeDate', '$targetDate'] } }] } }],
+  },
+  {
+    ...base, id: 'completed_after_target', label: 'Completed after target date',
+    aliases: ['completed after target date', 'completed after their target date', 'finished after deadline', 'missed target date'],
+    description: 'Domains (any status) whose completion date is later than their target date.',
+    source: 'chatbot definition',
+    stages: [{ $match: { $expr: bothDates('$gt') } }],
+  },
+  {
+    ...base, id: 'reopened', label: 'Reopened', needsTask: true,
+    aliases: ['reopened', 'reopened tasks', 'reopened domains', 'reopen'],
+    description: 'Reopened domains not yet submitted: reopened (status Reopened, a reopened copy, earlier submissions kept, or its task created by a reopen) and status Reopened, YetToAssign, pending, in-progress, Under-Development or delayed.',
+    source: 'backend/utils/response.js reopenedDomainExpr(activeOnly) + REOPENED_ACTIVE_STATUSES',
+    stages: [{ $match: { status: { $in: REOPENED_ACTIVE_STATUSES }, ...REOPENED_ANY } }],
+  },
+  {
+    ...base, id: 'ever_reopened', label: 'Ever reopened', needsTask: true,
+    aliases: ['ever reopened', 'reopened at any time', 'reopened before', 'reopen history', 'were reopened'],
+    description: 'Domains that were reopened at some point, whatever their status now.',
+    source: 'backend/utils/response.js reopenedDomainExpr',
+    stages: [{ $match: REOPENED_ANY }],
+  },
+  {
+    ...base, id: 'escalated', label: 'Escalated', needsTask: true,
+    aliases: ['escalated', 'escalated tasks', 'escalated domains', 'escalations apply', 'have open escalations', 'under escalation'],
+    description: 'Domains covered by an Open escalation on their task.',
+    source: 'backend/utils/response.js activeEscalationExpr',
+    stages: [{ $match: { $expr: { $gt: [{ $size: { $filter: { input: { $ifNull: ['$_task.escalations', []] }, as: 'e', cond: { $and: [{ $eq: ['$$e.status', 'Open'] }, { $in: ['$_id', { $ifNull: ['$$e.domainIds', []] }] }] } } } }, 0] } } }],
+  },
+  {
+    ...base, id: 'rnd_page', label: 'R&D Tasks page', needsTask: true,
+    aliases: ['r&d tasks page', 'r&d page', 'moved to r&d', 'went to r&d', 'r&d work', 'in r&d ever'],
+    description: 'Domains of an R&D-type task, or in status in-R&D, or moved to R&D at some point (inRDCount > 0).',
+    source: 'backend/controllers/feasibleController.js getRDTaskPageStats',
+    stages: [{ $match: { $or: [{ '_task.taskType': 'R&D' }, { status: 'in-R&D' }, { inRDCount: { $gt: 0 } }] } }],
+  },
+  {
+    ...base, id: 'feasible', label: 'Feasible (submitted)',
+    aliases: ['feasible', 'feasible domains', 'feasible tasks', 'submitted feasible', 'sales outcomes', 'sales outcome', 'in discussion', 'lost', 'client rejected'],
+    description: 'Submitted domains whose submission says feasible (also the Sales Outcomes page scope; filter or group by sales outcome for its cards).',
+    source: 'backend/controllers/salesOutcomeController.js FEASIBLE_SUBMITTED_MATCH',
+    stages: [{ $match: FEASIBLE }],
+  },
+  {
+    ...base, id: 'not_feasible', label: 'Not feasible',
+    aliases: ['not feasible', 'infeasible', 'not possible', 'feasible no'],
+    description: 'Submitted domains whose submission says not feasible and that are not partially feasible.',
+    source: 'backend/controllers/feasibleController.js getNotFeasibleTasks',
+    stages: [{ $match: { status: 'submitted', 'submission.feasible': { $nin: [true, 'true'] }, 'submission.partialFeasible': { $nin: [true, 'true'] } } }],
+  },
+  {
+    ...base, id: 'partially_feasible', label: 'Partially feasible',
+    aliases: ['partially feasible', 'partial feasible', 'partly feasible'],
+    description: 'Submitted domains not fully feasible but marked partially feasible.',
+    source: 'backend/controllers/feasibleController.js getNotFeasibleTasks?partial=true',
+    stages: [{ $match: { status: 'submitted', 'submission.feasible': { $nin: [true, 'true'] }, 'submission.partialFeasible': { $in: [true, 'true'] } } }],
+  },
+  {
+    ...base, id: 'no_sales_outcome', label: 'No sales outcome yet',
+    aliases: ['no sales outcome', 'without sales outcome', 'no outcome yet', 'sales outcome pending', 'outcome not set'],
+    description: 'Feasible submitted domains whose sales outcome is not set.',
+    source: 'backend/controllers/salesOutcomeController.js computeSubmittedDomainsStats: noOutcome',
+    stages: [{ $match: { ...FEASIBLE, salesOutcome: null } }],
+  },
+  {
+    ...base, id: 'project_posted', label: 'Project posted',
+    aliases: ['project posted', 'projects posted', 'posted to client', 'project on board', 'on board', 'won projects'],
+    description: 'Submitted, feasible domains posted to the client (set when the sales outcome is "Project on board").',
+    source: `${PAGE}: ProjectPosted`,
+    stages: [{ $match: { ...FEASIBLE, postedToClient: true } }],
+  },
+];

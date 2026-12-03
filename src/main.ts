@@ -1,72 +1,52 @@
+/**
+ * Startup: check Ollama, connect to MongoDB (and say which database it is), sync the document-search index, then
+ * start the web server, or the terminal chat with --cli. --reindex rebuilds the index from scratch.
+ */
 import 'dotenv/config';
-import { QueryEngine } from './analytics/engine.js';
-import { runRepl } from './chat/repl.js';
-import { loadConfig } from './config/loader.js';
-import { closeDb, connectDb } from './db/client.js';
-import { syncIndex, type SyncResult } from './index/sync.js';
-import { buildGraph } from './graph/graph.js';
-import { checkOllama, warmUp } from './llm/ollama.js';
-import { prepareSearch } from './index/store.js';
-import { ExampleStore } from './semantic/examples.js';
+import type { Context } from './ask.js';
+import { loadConfig } from './config.js';
+import { closeDb, connectDb, dbInfo } from './db.js';
+import { checkOllama, warmUp } from './llm.js';
+import { prepareSearch } from './rag/store.js';
+import { syncIndex } from './rag/sync.js';
+import { Refs } from './refs.js';
+import { runRepl } from './repl.js';
 import { lanAddresses, startServer } from './server/server.js';
 import type { StoredDoc } from './types.js';
 
-const DEFAULT_PORT = 47831; // deliberately uncommon
-
 async function main(): Promise<void> {
-  const force = process.argv.includes('--reindex');
-  const cli = process.argv.includes('--cli');
   const cfg = loadConfig();
   console.log(`Models: chat=${cfg.chatModel}  embed=${cfg.embedModel}  (${cfg.baseUrl})`);
-
   const problems = await checkOllama(cfg);
   if (problems.length) {
-    problems.forEach((p) => console.error('✖ ' + p));
+    problems.forEach((p) => console.error(`✖ ${p}`));
     process.exitCode = 1;
     return;
   }
 
-  console.log('Connecting to MongoDB (read-only)…');
   const db = await connectDb();
-  const engine = new QueryEngine(db);
+  const info = await dbInfo(db);
+  console.log(`Database: ${info.database} on ${info.host}  (${Object.entries(info.counts).map(([k, v]) => `${k} ${v}`).join(', ')})`);
+  console.log('  These counts must match the dashboard\'s database, or the numbers will differ.');
 
   let docs: readonly StoredDoc[] = [];
-  let builtAt = '';
-  const sync = async (forceRebuild: boolean): Promise<void> => {
-    const t = Date.now();
-    console.log(forceRebuild ? 'Rebuilding index…' : 'Syncing index with database…');
-    const r: SyncResult = await syncIndex(db, loadConfig(), { force: forceRebuild, log: (m) => console.log('  ' + m) });
-    docs = r.index.docs;
-    builtAt = r.index.builtAt;
-    prepareSearch(docs); // pack vectors once, not on the first question
-    engine.clearCaches();
-    console.log('Scanning database schema…');
-    await engine.refreshSchema((m) => console.log(m));
-    console.log(`Index ready: ${r.total} docs (+${r.added} new, ~${r.updated} updated, -${r.removed} removed, ${r.reused} unchanged) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
-  };
-  await sync(force);
-  console.log('Loading the models into memory…');
-  const warm = Date.now();
-  // Chat + embedding model load and example vectors (cached on disk) in parallel.
-  await Promise.all([warmUp(loadConfig()), new ExampleStore().warm(loadConfig())]);
-  console.log(`  model ready in ${((Date.now() - warm) / 1000).toFixed(1)}s`);
+  const t = Date.now();
+  const sync = await syncIndex(db, cfg, { force: process.argv.includes('--reindex'), log: (m) => console.log(`  ${m}`) });
+  docs = sync.index.docs;
+  prepareSearch(docs);
+  console.log(`Search index: ${sync.total} records (+${sync.added} new, ~${sync.updated} updated, -${sync.removed} removed) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
+  await warmUp(cfg);
 
-  const graph = buildGraph({ db, engine, getDocs: () => docs });
-
-  if (cli) {
-    await runRepl(graph, { reindex: () => sync(false) });
+  const ctx: Context = { db, refs: new Refs(db), docs: () => docs };
+  if (process.argv.includes('--cli')) {
+    await runRepl(ctx);
     await closeDb();
     return;
   }
-
-  const port = Number(process.env['PORT'] ?? DEFAULT_PORT);
-  const host = process.env['HOST'] ?? '0.0.0.0';
-  const server = await startServer({ graph, indexInfo: () => ({ docs: docs.length, builtAt }), reindex: () => sync(false) }, host, port);
-  console.log('\nChatbot is running. Open it at:');
-  console.log(`  http://localhost:${port}`);
+  const port = Number(process.env['PORT'] ?? 47831);
+  const server = await startServer(ctx, process.env['HOST'] ?? '0.0.0.0', port);
+  console.log(`\nChatbot is running:\n  http://localhost:${port}`);
   for (const ip of lanAddresses()) console.log(`  http://${ip}:${port}`);
-  console.log('Press Ctrl+C to stop.');
-
   const stop = (): void => { server.close(); void closeDb().then(() => process.exit(0)); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

@@ -12,7 +12,7 @@ data/
 # Build outputs
 dist/
 build/
-public/app.js
+
 *.tsbuildinfo
 
 # Logs
