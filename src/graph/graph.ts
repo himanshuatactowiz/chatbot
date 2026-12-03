@@ -29,6 +29,8 @@ import { chatStream, embedQuery } from '../llm/ollama.js';
 import { Metrics, timed, withMetrics, type PerfReport } from '../perf/metrics.js';
 import { QueryExecutor, type QueryRun } from '../query/execute.js';
 import { ExampleStore } from '../semantic/examples.js';
+import { glossary } from '../semantic/glossary.js';
+import { groundingProblem, missedTermProblem, showBothCounts } from '../semantic/plan-checks.js';
 import { recordQueries } from '../semantic/record.js';
 import type { Plan } from '../semantic/spec.js';
 import { PlanError, Understander } from '../semantic/understand.js';
@@ -182,7 +184,14 @@ export function buildGraph(deps: GraphDeps) {
         feedback: s.feedback, signal: config?.signal,
       });
       let p = u.plan;
+      // "rag" with named things is a question about those records: the record card has their stored fields.
+      if (p.route === 'rag' && p.entities?.length) p = { ...p, route: 'record' };
       if (s.cfg.routerMode === 'tools' && p.route === 'rag') p = { ...p, route: 'clarify', clarification: 'Which numbers or records do you want from the data?' };
+      // Mistakes the model makes that a plain check catches (see plan-checks.ts); sent back as a correction.
+      const problem = groundingProblem(p, s.question, previousContext(s.history) ?? '')
+        ?? (s.feedback.some((f) => f.problem.includes('defined term')) ? undefined : missedTermProblem(glossary, p, s.question));
+      if (problem) throw new PlanError(problem, p);
+      p = showBothCounts(p, s.question);
       if (p.route === 'record') p = await toRecordPlan(p, s.extracted, deps);
       return { plan: p, cachedPlan: false, attempts: s.attempts + 1, retry: false };
     } catch (e) {

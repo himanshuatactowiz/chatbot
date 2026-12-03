@@ -22,7 +22,7 @@ export const PROJECTIONS = {
     'taskId', 'name', 'status', 'typeOfPlatform', 'Region', 'developers', 'assignDate', 'targetDate', 'completeDate',
     'rejectDomainCount', 'delayedCount', 'inRDCount', 'qaSkipped', 'rejectReasons', 'domainRemarks',
     'submission.complexity', 'submission.feasible', 'submission.approxVolume', 'submission.method',
-    'submission.country', 'submission.platform', 'submission.userLogin', 'submission.partialFeasible',
+    'submission.country', 'submission.platform', 'submission.userLogin', 'submission.partialFeasible', 'submission.feasibilityCategory',
     'rejectHistory.developerId', 'rejectHistory.count', 'postedAt',
     'terminatedReason', 'feasibilityCategory', 'reopenReason', 'salesOutcome', 'postedToClient',
     'deliveredCount', 'escalationCount', 'delayRemarks', 'totalHoldDurationMs', 'oldTargetDate',

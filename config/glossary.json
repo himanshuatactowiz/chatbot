@@ -296,12 +296,13 @@
     {
       "term": "feasible submitted",
       "aliases": ["feasible domains",
+        "feasible tasks",
         "feasible",
         "sales outcomes",
         "sales outcome page",
         "submitted feasible"],
       "collection": "domains",
-      "meaning": "Sales Outcomes page scope: submitted domains whose submission is feasible. Their sales result is salesOutcome (Client rejected solution, Solution cost high, Project on board, In discussion, Lost; empty = no outcome yet). Add {\"$match\": {\"salesOutcome\": \"<value>\"}} or {\"salesOutcome\": null} after the term.",
+      "meaning": "Feasible domains: submitted domains whose submission says feasible (also the Sales Outcomes page scope). \"How many are feasible\" is this count alone, not split by sales result. Only when the user asks about sales outcomes, group or filter on salesOutcome (Client rejected solution, Solution cost high, Project on board, In discussion, Lost; empty = no outcome yet). For one named website use route \"record\", not this term.",
       "source": "backend/controllers/salesOutcomeController.js FEASIBLE_SUBMITTED_MATCH / computeSubmittedDomainsStats",
       "stages": [{ "$match": { "status": "submitted", "submission.feasible": { "$in": [true, "true"] } }
         }]

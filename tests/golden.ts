@@ -14,6 +14,8 @@
  */
 import 'dotenv/config';
 import type { Db } from 'mongodb';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { QueryEngine } from '../src/analytics/engine.js';
 import { closeDb, connectDb } from '../src/db/client.js';
 import { ask, buildGraph } from '../src/graph/graph.js';
@@ -134,7 +136,12 @@ if (dry) {
   console.log(`\n${dataCases.length} data cases, ${broken} with broken test data`);
   process.exit(broken ? 1 : 0);
 }
-console.log(`model ${loadConfig().chatModel}, ${cases.length} cases (${dataCases.length} from tests/cases), index ${docs.length} docs${needExpectation ? `; ${needExpectation} case(s) in tests/cases have no expectation yet` : ''}\n`);
+// Everything below is also written to logs/golden/<date>_<time>.txt, line by line (a stopped run keeps its results).
+mkdirSync('logs/golden', { recursive: true });
+const reportFile = resolve('logs/golden', `${new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '')}${filter.length ? `_${filter.join('-').replace(/[^a-z0-9-]+/gi, '')}` : ''}.txt`);
+const report = (line: string): void => { console.log(line); appendFileSync(reportFile, `${line}\n`); };
+report(`golden run ${new Date().toISOString()}${filter.length ? `  filter: ${filter.join(' ')}` : ''}`);
+report(`model ${loadConfig().chatModel}, ${cases.length} cases (${dataCases.length} from tests/cases), index ${docs.length} docs${needExpectation ? `; ${needExpectation} case(s) in tests/cases have no expectation yet` : ''}\n`);
 
 let failed = 0;
 let totalLlmCalls = 0;
@@ -175,21 +182,22 @@ for (const c of cases) {
     measured++;
     const calls = r.toolRuns.map((x) => `${x.tool}${x.error ? '(error)' : ''}${x.notes?.length ? `[${x.notes.length} adjusted]` : ''}`).join(' > ') || r.route;
     const tag = pending ? (ok ? 'AWAIT+' : 'AWAIT-') : ok ? 'PASS' : 'FAIL';
-    console.log(`${tag.padEnd(6)}  ${((Date.now() - t) / 1000).toFixed(1).padStart(5)}s  [${llmCalls} llm, ${attempts} att]  ${label}  —  ${calls}`);
+    report(`${tag.padEnd(6)}  ${((Date.now() - t) / 1000).toFixed(1).padStart(5)}s  [${llmCalls} llm, ${attempts} att]  ${label}  —  ${calls}`);
     if (pending) awaiting.push(`${label}\n    ${ok ? 'matches' : 'differs from'} the tentative definition: ${detail}\n    answer: ${ans.replace(/\s+/g, ' ').slice(0, 200)}`);
     else if (!ok) failures.push(`${label}\n    ${detail}\n    calls: ${JSON.stringify(r.toolRuns.map((x) => ({ tool: x.tool, args: x.args, error: x.error, notes: x.notes })))}\n    answer: ${ans.replace(/\s+/g, ' ').slice(0, 300)}`);
   } catch (e) {
-    console.log(`${pending ? 'AWAIT-' : 'FAIL  '}  ${label}  —  threw ${e instanceof Error ? e.message : String(e)}`);
+    report(`${pending ? 'AWAIT-' : 'FAIL  '}  ${label}  —  threw ${e instanceof Error ? e.message : String(e)}`);
     (pending ? awaiting : failures).push(`${label}\n    threw ${String(e)}`);
   }
   if (!ok && !pending) failed++;
 }
 await closeDb();
 const counted = cases.length - cases.filter((c) => isData(c) && c.status === 'awaiting-definition').length;
-if (failures.length) console.log('\n---- failures ----\n' + failures.join('\n\n'));
-if (awaiting.length) console.log('\n---- awaiting the dashboard definition (not counted) ----\n' + awaiting.join('\n\n'));
-console.log(`\n${counted - failed}/${counted} passed${awaiting.length ? `, ${awaiting.length} awaiting a definition` : ''}`);
+if (failures.length) report('\n---- failures ----\n' + failures.join('\n\n'));
+if (awaiting.length) report('\n---- awaiting the dashboard definition (not counted) ----\n' + awaiting.join('\n\n'));
+report(`\n${counted - failed}/${counted} passed${awaiting.length ? `, ${awaiting.length} awaiting a definition` : ''}`);
 if (measured > 0) {
-  console.log(`avg llmCalls: ${(totalLlmCalls / measured).toFixed(2)}, avg attempts: ${(totalAttempts / measured).toFixed(2)}`);
+  report(`avg llmCalls: ${(totalLlmCalls / measured).toFixed(2)}, avg attempts: ${(totalAttempts / measured).toFixed(2)}`);
 }
+console.log(`\nReport saved: ${reportFile}`);
 process.exitCode = failed ? 1 : 0;

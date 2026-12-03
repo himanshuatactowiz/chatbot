@@ -27,6 +27,8 @@ const DOMAIN_CARD = (withTask: boolean): Record<string, unknown> => ({
   _id: 0, ...(withTask ? { taskId: 1 } : {}),
   name: 1, status: 1, Region: 1, typeOfPlatform: 1, developers: 1, assignDate: 1, targetDate: 1, completeDate: 1,
   delayedCount: 1, rejectDomainCount: 1, escalationCount: 1, terminatedReason: 1,
+  // Feasibility ("is this website feasible?"): the submission's verdict, its reason and the sales result.
+  'submission.feasible': 1, 'submission.partialFeasible': 1, feasibilityCategory: 1, 'submission.feasibilityCategory': 1, salesOutcome: 1,
 });
 const USER_CARD = { _id: 0, name: 1, role: 1, designation: 1, department: 1, reportingTo: 1, isActive: 1 };
 
