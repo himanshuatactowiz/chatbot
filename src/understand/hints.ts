@@ -63,6 +63,6 @@ export function describeHints(h: Hints): string {
   if (h.sites.length) parts.push(`websites: ${h.sites.join(', ')}`);
   if (h.people.length) parts.push(`people (stored names): ${h.people.join(', ')}`);
   if (h.dates.length) parts.push(`dates: ${h.dates.join(', ')}`);
-  if (h.enums.length) parts.push(`values: ${h.enums.map((e) => `${e.field}=${e.value} ("${e.matched}")`).join(', ')}`);
+  if (h.enums.length) parts.push(`values: ${h.enums.map((e) => `"${e.matched}" -> ${e.field}=${e.value}`).join(', ')}`);
   return parts.join('; ');
 }

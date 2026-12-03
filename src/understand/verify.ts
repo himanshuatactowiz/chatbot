@@ -20,22 +20,30 @@ const wordsOf = (s: string): string[] => s.toLowerCase().split(/[^a-z0-9&-]+/).f
 
 /**
  * True when `quote` appears in `question` (or `previousQuestion` for follow-ups), ignoring case, whitespace and
- * punctuation, with similarity >= 0.85 over a sliding window so typos still count.
+ * punctuation, with similarity >= 0.85 over a sliding window (or word-by-word for non-contiguous quotes like
+ * "tasks completed" from "tasks are completed") so typos and omitted filler words still count.
  */
 export function quoteIn(quote: string, question: string, previousQuestion?: string): boolean {
   const needle = compact(quote);
   if (!needle) return false;
+  const qWords = wordsOf(quote).map(compact).filter(Boolean);
   for (const text of previousQuestion ? [question, previousQuestion] : [question]) {
     const hay = compact(text);
     if (!hay) continue;
     if (hay.includes(needle)) return true;
-    if (needle.length < 2) continue;
-    const minW = Math.max(2, needle.length - 1);
-    const maxW = Math.min(hay.length, needle.length + 1);
-    for (let w = minW; w <= maxW; w++) {
-      for (let i = 0; i <= hay.length - w; i++) {
-        if (similarity(hay.slice(i, i + w), needle) >= 0.85) return true;
+    if (needle.length >= 2) {
+      const minW = Math.max(2, needle.length - 1);
+      const maxW = Math.min(hay.length, needle.length + 1);
+      for (let w = minW; w <= maxW; w++) {
+        for (let i = 0; i <= hay.length - w; i++) {
+          if (similarity(hay.slice(i, i + w), needle) >= 0.85) return true;
+        }
       }
+    }
+    if (qWords.length >= 2) {
+      const tWords = wordsOf(text).map(compact).filter(Boolean);
+      const allMatch = qWords.every((qw) => tWords.some((tw) => (qw.length <= 3 ? tw === qw : similarity(tw, qw) >= 0.85)));
+      if (allMatch) return true;
     }
   }
   return false;
@@ -76,9 +84,14 @@ export function verifyForm(raw: Form, question: string, hints: Hints, previous?:
     const dims = metric ? dimsOf(metric) : {};
 
     // 3. Filters: each filter must quote the question (or come from previous form).
+    const setsStatus = Boolean(metric?.stages.some((s) => '$match' in s && typeof s['$match'] === 'object' && s['$match'] !== null && 'status' in s['$match']));
     const keptFilters: Filter[] = [];
     for (const x of f.filters) {
       if (!x.value.trim()) continue;
+      if (x.field === 'status' && setsStatus) {
+        fixes.push(`dropped redundant filter status="${x.value}" (${metric?.label ?? f.metric} already sets status)`);
+        continue;
+      }
       if (inPreviousFilter(x)) { keptFilters.push(x); continue; }
       if (!quoteIn(x.quote, question, prevQ)) {
         fixes.push(`dropped filter ${x.field}="${x.value}" (quote "${x.quote}" not in question)`);

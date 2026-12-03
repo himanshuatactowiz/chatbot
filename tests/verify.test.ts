@@ -26,6 +26,11 @@ describe('quoteIn', () => {
     assert.equal(quoteIn('under development', 'how many domains are under devlopment?'), true);
   });
 
+  it('allows non-contiguous word quotes like "tasks completed" from "tasks are completed"', () => {
+    assert.equal(quoteIn('tasks completed', 'how many tasks are completed'), true);
+    assert.equal(quoteIn('tasks not completed yet', 'how many tasks are not completed yet'), true);
+  });
+
   it('rejects missing or empty quotes', () => {
     assert.equal(quoteIn('', 'how many domains are open?'), false);
     assert.equal(quoteIn('last month', 'how many domains are open?'), false);
@@ -118,6 +123,20 @@ describe('verifyForm', () => {
     const { form, problem } = verifyForm(raw, q, hints);
     assert.equal(problem, undefined);
     assert.equal(form.filters[0]?.value, 'Ajay');
+  });
+
+  it('drops redundant status filter when the metric already sets status', async () => {
+    const q = 'how many domains are waiting for review';
+    const hints = await findHints(q, fakeRefs);
+    const raw = FormSchema.parse({
+      intent: 'metric',
+      metric: 'review_pending',
+      metricQuote: 'waiting for review',
+      filters: [{ field: 'status', value: 'ReviewPending', quote: 'waiting for review' }],
+    });
+    const { form, problem } = verifyForm(raw, q, hints);
+    assert.equal(problem, undefined);
+    assert.deepEqual(form.filters, []);
   });
 
   it('recognises enum values from catalog synonyms in hints', async () => {
