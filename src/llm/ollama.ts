@@ -1,14 +1,25 @@
-import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { ChatOllama, OllamaEmbeddings } from '@langchain/ollama';
 import type { ModelConfig } from '../config/schema.js';
 import { countEmbedding, currentMetrics, recordLlm, type Stage } from '../perf/metrics.js';
+import { observePrompt } from './budget.js';
 
 export interface ChatOverrides {
   temperature?: number;
   numPredict?: number;
   repeatPenalty?: number;
   format?: Record<string, unknown> | 'json';
+  /** Streaming only: if the reply stops at its token cap, ask the model to go on, at most this many times. */
+  continuations?: number;
 }
+
+/** A chat reply and whether it stopped at its token cap (done_reason "length") instead of finishing. */
+export interface ChatResult { text: string; truncated: boolean; outputTokens?: number }
+
+const promptChars = (messages: BaseMessage[]): number => messages.reduce((n, m) => n + textOf(m.content).length, 0);
+const metaNum = (meta: Record<string, unknown> | undefined, k: string): number | undefined => (typeof meta?.[k] === 'number' ? meta[k] as number : undefined);
+/** Sent after a cut-off reply (what hosted APIs do on stop_reason "max_tokens": hand the text back and continue). */
+export const CONTINUE_PROMPT = 'Your reply was cut off. Continue exactly where it stopped: do not repeat anything and do not start over.';
 
 /**
  * Every call uses the same num_ctx and keep_alive, so Ollama never reloads the model between steps of a question
@@ -57,6 +68,11 @@ const textOf = (content: unknown): string =>
 
 /** One non-streaming chat call, timed and recorded under `stage` (tokens, tokens/s, load time). */
 export async function chatInvoke(stage: Stage, cfg: ModelConfig, messages: BaseMessage[], overrides: ChatOverrides = {}, signal?: AbortSignal): Promise<string> {
+  return (await chatCall(stage, cfg, messages, overrides, signal)).text;
+}
+
+/** Like chatInvoke, and says whether the reply was cut off by its token cap. */
+export async function chatCall(stage: Stage, cfg: ModelConfig, messages: BaseMessage[], overrides: ChatOverrides = {}, signal?: AbortSignal): Promise<ChatResult> {
   const t = performance.now();
   let res;
   try {
@@ -64,46 +80,61 @@ export async function chatInvoke(stage: Stage, cfg: ModelConfig, messages: BaseM
   } catch (e) {
     if (!sendThink(cfg) || !isThinkError(e)) throw e;
     noThink.add(cfg.chatModel);
-    return chatInvoke(stage, cfg, messages, overrides, signal);
+    return chatCall(stage, cfg, messages, overrides, signal);
   }
   recordLlm(stage, cfg.chatModel, performance.now() - t, res.response_metadata);
+  observePrompt(promptChars(messages), metaNum(res.response_metadata, 'prompt_eval_count'));
+  const truncated = res.response_metadata?.['done_reason'] === 'length';
+  const outputTokens = metaNum(res.response_metadata, 'eval_count');
   const content = textOf(res.content);
   const reasoning = res.additional_kwargs?.['reasoning_content'];
   if (content.trim() === '' && typeof reasoning === 'string' && reasoning.trim() !== '') {
     // A thinking model (Gemma 4, Qwen 3…) spent the whole num_predict budget on hidden reasoning, so the reply is
     // empty. Ask again once with thinking explicitly off instead of failing (the planner's JSON never arrived).
     if (cfg.think !== false && !noThink.has(cfg.chatModel)) {
-      return chatInvoke(stage, { ...cfg, think: false }, messages, overrides, signal);
+      return chatCall(stage, { ...cfg, think: false }, messages, overrides, signal);
     }
     throw new EmptyReplyError(`The model wrote ${String(res.response_metadata?.['eval_count'] ?? 'its')} tokens of hidden reasoning and no answer (done_reason: ${String(res.response_metadata?.['done_reason'] ?? '?')}). It ignores think=false; use a non-thinking model variant or raise numPredict.`);
   }
-  return content;
+  return { text: content, truncated, ...(outputTokens !== undefined ? { outputTokens } : {}) };
 }
 
 /** The model produced only hidden reasoning, no reply text. */
 export class EmptyReplyError extends Error {}
 
-/** Streaming chat call: tokens go to `onToken` as they arrive; returns the full text. */
+/**
+ * Streaming chat call: tokens go to `onToken` as they arrive; returns the full text. With `continuations`, a reply
+ * cut off at its token cap is continued: the text so far goes back as the model's own message and it is asked to
+ * go on (new tokens keep streaming to `onToken`).
+ */
 export async function chatStream(
   stage: Stage, cfg: ModelConfig, messages: BaseMessage[], overrides: ChatOverrides = {},
   onToken?: (t: string) => void, signal?: AbortSignal,
 ): Promise<string> {
-  const t = performance.now();
   let out = '';
-  let meta: Record<string, unknown> | undefined;
-  try {
-    const stream = await makeChat(cfg, overrides).stream(messages, signal ? { signal } : {});
-    for await (const chunk of stream) {
-      const s = textOf(chunk.content);
-      if (s) { out += s; onToken?.(s); }
-      if (chunk.response_metadata && 'eval_count' in chunk.response_metadata) meta = chunk.response_metadata;
+  let convo = messages;
+  for (let round = 0; ; round++) {
+    const t = performance.now();
+    let part = '';
+    let meta: Record<string, unknown> | undefined;
+    try {
+      const stream = await makeChat(cfg, overrides).stream(convo, signal ? { signal } : {});
+      for await (const chunk of stream) {
+        const s = textOf(chunk.content);
+        if (s) { part += s; onToken?.(s); }
+        if (chunk.response_metadata && ('eval_count' in chunk.response_metadata || 'done_reason' in chunk.response_metadata)) meta = { ...meta, ...chunk.response_metadata };
+      }
+    } catch (e) {
+      if (out === '' && part === '' && sendThink(cfg) && isThinkError(e)) { noThink.add(cfg.chatModel); return chatStream(stage, cfg, messages, overrides, onToken, signal); }
+      throw e;
     }
-  } catch (e) {
-    if (out === '' && sendThink(cfg) && isThinkError(e)) { noThink.add(cfg.chatModel); return chatStream(stage, cfg, messages, overrides, onToken, signal); }
-    throw e;
+    recordLlm(stage, cfg.chatModel, performance.now() - t, meta);
+    observePrompt(promptChars(convo), metaNum(meta, 'prompt_eval_count'));
+    out += part;
+    const cutOff = meta?.['done_reason'] === 'length';
+    if (!cutOff || round >= (overrides.continuations ?? 0) || part.trim() === '' || signal?.aborted) return out;
+    convo = [...messages, new AIMessage(out), new HumanMessage(CONTINUE_PROMPT)];
   }
-  recordLlm(stage, cfg.chatModel, performance.now() - t, meta);
-  return out;
 }
 
 // ------------------------------------------------------------------ embeddings

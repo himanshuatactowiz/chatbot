@@ -1021,128 +1021,7 @@
       ]
     }
   },
-  {
-    "q": "give me all the QA people with their performance",
-    "plan": {
-      "route": "data",
-      "present": {
-        "kind": "table",
-        "title": "QA reviewer performance"
-      },
-      "queries": [
-        {
-          "purpose": "Per QA reviewer (assignedTo): reviews, passed, failed, pass rate % and average QA minutes",
-          "collection": "qadatas",
-          "pipeline": [
-            {
-              "$unwind": "$assignedTo"
-            },
-            {
-              "$group": {
-                "_id": "$assignedTo",
-                "reviews": {
-                  "$sum": 1
-                },
-                "passed": {
-                  "$sum": {
-                    "$cond": [
-                      {
-                        "$eq": [
-                          "$qaOutcome",
-                          "QA Pass"
-                        ]
-                      },
-                      1,
-                      0
-                    ]
-                  }
-                },
-                "failed": {
-                  "$sum": {
-                    "$cond": [
-                      {
-                        "$eq": [
-                          "$qaOutcome",
-                          "QA Fail"
-                        ]
-                      },
-                      1,
-                      0
-                    ]
-                  }
-                },
-                "avgMs": {
-                  "$avg": "$totalQATimeMs"
-                }
-              }
-            },
-            {
-              "$project": {
-                "_id": 0,
-                "qaPerson": "$_id",
-                "reviews": 1,
-                "passed": 1,
-                "failed": 1,
-                "passRatePct": {
-                  "$cond": [
-                    {
-                      "$gt": [
-                        {
-                          "$add": [
-                            "$passed",
-                            "$failed"
-                          ]
-                        },
-                        0
-                      ]
-                    },
-                    {
-                      "$round": [
-                        {
-                          "$multiply": [
-                            {
-                              "$divide": [
-                                "$passed",
-                                {
-                                  "$add": [
-                                    "$passed",
-                                    "$failed"
-                                  ]
-                                }
-                              ]
-                            },
-                            100
-                          ]
-                        },
-                        1
-                      ]
-                    },
-                    null
-                  ]
-                },
-                "avgMinutes": {
-                  "$round": [
-                    {
-                      "$divide": [
-                        "$avgMs",
-                        60000
-                      ]
-                    },
-                    0
-                  ]
-                }
-              }
-            },
-            {
-              "$sort": {
-                "reviews": -1
-              }
-            }
-          ]
-        }
-      ]
-    }
-  },
+  {"q":"give me all the QA people with their performance","plan":{"route":"data","present":{"kind":"table","title":"QA reviewer performance (as on the QA dashboard)"},"queries":[{"purpose":"Per QA person: QA rounds on the QA dashboard (rounds linked to a domain), passed, failed, doubt, not decided yet, and pass rate % = passed / rounds","collection":"qadatas","pipeline":[{"$term":"QA dashboard rounds"},{"$unwind":"$assignedTo"},{"$group":{"_id":"$assignedTo","rounds":{"$sum":1},"passed":{"$sum":{"$cond":[{"$eq":["$qaResult","QA Pass"]},1,0]}},"failed":{"$sum":{"$cond":[{"$eq":["$qaResult","QA Fail"]},1,0]}},"doubt":{"$sum":{"$cond":[{"$eq":["$qaResult","QA Doubt"]},1,0]}}}},{"$project":{"_id":0,"qaPerson":"$_id","rounds":1,"passed":1,"failed":1,"doubt":1,"notDecidedYet":{"$subtract":["$rounds",{"$add":["$passed","$failed","$doubt"]}]},"passRatePct":{"$cond":[{"$gt":["$rounds",0]},{"$round":[{"$multiply":[{"$divide":["$passed","$rounds"]},100]},1]},null]}}},{"$sort":{"rounds":-1}}]}]}},
   {
     "q": "how many QA records failed",
     "plan": {
@@ -1759,24 +1638,7 @@
       ]
     }
   },
-  {
-    "q": "which domains are overdue",
-    "plan": {
-      "route": "data",
-      "present": { "kind": "table" },
-      "queries": [
-        {
-          "purpose": "Open domains whose target date has passed, oldest first",
-          "collection": "domains",
-          "pipeline": [
-            { "$match": { "status": { "$nin": ["submitted", "Terminated"] }, "targetDate": { "$lt": { "$now": true }, "$ne": null } } },
-            { "$sort": { "targetDate": 1 } },
-            { "$project": { "_id": 0, "project": "$taskId", "name": 1, "status": 1, "targetDate": 1, "developers": 1 } }
-          ]
-        }
-      ]
-    }
-  },
+  {"q":"which domains are overdue","plan":{"route":"data","present":{"kind":"table"},"queries":[{"purpose":"Domains currently in delay (dashboard definition), oldest target date first","collection":"domains","pipeline":[{"$term":"currently in delay"},{"$sort":{"targetDate":1}},{"$project":{"_id":0,"project":"$taskId","name":1,"status":1,"targetDate":1,"delayedCount":1,"developers":1}}]}]}},
   {
     "q": "how many domains are due in the next 7 days",
     "plan": {
@@ -1811,5 +1673,29 @@
         }
       ]
     }
-  }
+  },
+  {"q":"what is the region of RD-652 task","plan":{"route":"record","entities":[{"kind":"task","key":"RD-652"}]}},
+  {"q":"give information of OPS-275 task","plan":{"route":"record","entities":[{"kind":"task","key":"OPS-275"}]}},
+  {"q":"who is the TL of RD-652 and what is its target date","plan":{"route":"record","entities":[{"kind":"task","key":"RD-652"}]}},
+  {"q":"which developer works on https://www.zepto.com/","plan":{"route":"record","entities":[{"kind":"domain","key":"https://www.zepto.com/"}]}},
+  {"q":"how many tasks are on hold","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains on hold (dashboard On-Hold card), and the number of distinct tasks they belong to","collection":"domains","pipeline":[{"$term":"on hold"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many task is currently in delay?","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains currently in delay (dashboard definition), and the number of distinct tasks they belong to","collection":"domains","pipeline":[{"$term":"currently in delay"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many tasks are delayed","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains with status delayed (dashboard Delayed card), and the number of distinct tasks they belong to","collection":"domains","pipeline":[{"$term":"delayed"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many pending tasks are there","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains with status pending (dashboard Pending card), and the number of distinct tasks they belong to","collection":"domains","pipeline":[{"$term":"pending"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many tasks are under development","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains with status Under-Development (dashboard card), and the number of distinct tasks they belong to","collection":"domains","pipeline":[{"$term":"under development"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many tasks are submitted delayed","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Submitted domains that were delayed or completed after their target date (dashboard Submitted Delayed card), and their distinct tasks","collection":"domains","pipeline":[{"$term":"submitted delayed"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"give me count of reopened tasks","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Reopened domains not yet submitted (dashboard Reopened card), and their distinct tasks","collection":"domains","pipeline":[{"$term":"reopened"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many tasks have open escalations","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains covered by an open escalation on their task (dashboard Escalated card), and their distinct tasks","collection":"domains","pipeline":[{"$term":"escalated"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many tasks are in QA pending","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains whose status is QA Pending (dashboard QA Pending card), and their distinct tasks","collection":"domains","pipeline":[{"$match":{"status":"QA Pending"}},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many domains are there between 29 nov 2026 and 2 dec 2026","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains whose task was assigned between 29 Nov and 2 Dec 2026 (the task page date filter: tasks.taskAssignedDate), and their distinct tasks","collection":"domains","pipeline":[{"$lookup":{"from":"tasks","localField":"taskId","foreignField":"_id","as":"_task"}},{"$match":{"_task.taskAssignedDate":{"$inPeriod":["2026-11-29","2026-12-02"]}}},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"show QA pass rate per QA person","plan":{"route":"data","present":{"kind":"table","title":"QA reviewer performance (as on the QA dashboard)"},"queries":[{"purpose":"Per QA person: QA rounds on the QA dashboard (rounds linked to a domain), passed, failed, doubt, not decided yet, and pass rate % = passed / rounds","collection":"qadatas","pipeline":[{"$term":"QA dashboard rounds"},{"$unwind":"$assignedTo"},{"$group":{"_id":"$assignedTo","rounds":{"$sum":1},"passed":{"$sum":{"$cond":[{"$eq":["$qaResult","QA Pass"]},1,0]}},"failed":{"$sum":{"$cond":[{"$eq":["$qaResult","QA Fail"]},1,0]}},"doubt":{"$sum":{"$cond":[{"$eq":["$qaResult","QA Doubt"]},1,0]}}}},{"$project":{"_id":0,"qaPerson":"$_id","rounds":1,"passed":1,"failed":1,"doubt":1,"notDecidedYet":{"$subtract":["$rounds",{"$add":["$passed","$failed","$doubt"]}]},"passRatePct":{"$cond":[{"$gt":["$rounds",0]},{"$round":[{"$multiply":[{"$divide":["$passed","$rounds"]},100]},1]},null]}}},{"$sort":{"rounds":-1}}]}]}},
+  {"q":"how many domains are not feasible","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Submitted domains marked not feasible (dashboard Not Feasible list)","collection":"domains","pipeline":[{"$term":"not feasible"},{"$count":"domains"}]}]}},
+  {"q":"sales outcome wise count of feasible domains","plan":{"route":"data","present":{"kind":"table"},"queries":[{"purpose":"Feasible submitted domains (Sales Outcomes page) by sales outcome; no outcome yet shown as null","collection":"domains","pipeline":[{"$term":"feasible submitted"},{"$group":{"_id":"$salesOutcome","domains":{"$sum":1}}},{"$sort":{"domains":-1}}]}]}},
+  {"q":"how many projects are posted to the client","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Submitted, feasible domains posted to the client (dashboard Project Posted card), and their distinct tasks","collection":"domains","pipeline":[{"$term":"project posted"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"how many domains are on the R&D tasks page","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Domains on the R&D Tasks page (R&D task type, in-R&D, or moved to R&D), and their distinct tasks","collection":"domains","pipeline":[{"$term":"R&D page domains"},{"$group":{"_id":null,"domains":{"$sum":1},"tasks":{"$addToSet":"$taskId"}}},{"$project":{"_id":0,"domains":1,"tasks":{"$size":"$tasks"}}}]}]}},
+  {"q":"developer wise performance report: completed, on time, delayed and pending domains","plan":{"route":"data","present":{"kind":"table","title":"Developer performance"},"queries":[{"purpose":"Per developer (performance report): domains completed, on time, delayed, pending (not submitted and not Terminated) and terminated","collection":"domains","pipeline":[{"$term":"performance report rows"},{"$group":{"_id":"$developers","total":{"$sum":1},"completed":{"$sum":{"$cond":["$isCompleted",1,0]}},"onTime":{"$sum":{"$cond":["$isOnTime",1,0]}},"delayed":{"$sum":{"$cond":["$isDelayed",1,0]}},"pending":{"$sum":{"$cond":["$isPending",1,0]}},"terminated":{"$sum":{"$cond":["$isTerminated",1,0]}}}},{"$sort":{"total":-1}}]}]}},
+  {"q":"show the developer summary with submitted, delayed, iterations and R&D completed","plan":{"route":"data","present":{"kind":"table","title":"Developer summary"},"queries":[{"purpose":"Per developer (Developer Summary page): domains submitted, submitted late, R&D completed, and iterations (domains rejected back to that developer)","collection":"domains","pipeline":[{"$term":"developer summary rows"},{"$group":{"_id":"$developers","domains":{"$sum":1},"submitted":{"$sum":{"$cond":["$submitted",1,0]}},"delayed":{"$sum":{"$cond":["$delayed",1,0]}},"rdCompleted":{"$sum":{"$cond":["$rdCompleted",1,0]}},"iterations":{"$sum":{"$cond":["$iterations",1,0]}}}},{"$sort":{"submitted":-1}}]}]}},
+  {"q":"what is the KPI count of feasibility, POC and R&D domains in October 2026","plan":{"route":"data","present":{"kind":"table"},"queries":[{"purpose":"KPI inputs: submitted R&D-department domains completed in October 2026 by KPI category (the KPI score itself is on the KPI page)","collection":"domains","pipeline":[{"$term":"KPI submitted domains"},{"$match":{"completeDate":{"$inPeriod":["2026-10-01","2026-10-31"]}}},{"$group":{"_id":"$kpiCategory","domains":{"$sum":1}}},{"$sort":{"_id":1}}]}]}},
+  {"q":"how many escalations are open","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Open escalations on tasks (Escalations page)","collection":"tasks","pipeline":[{"$unwind":"$escalations"},{"$match":{"escalations.status":"Open"}},{"$count":"escalations"}]}]}},
+  {"q":"how many domains were submitted on time","plan":{"route":"data","present":{"kind":"number"},"queries":[{"purpose":"Submitted domains never delayed and completed by their target date (performance report On time)","collection":"domains","pipeline":[{"$term":"submitted on time"},{"$count":"domains"}]}]}}
 ]

@@ -6,7 +6,8 @@
  *  2. Accuracy (repair messages): unknown fields, values that are not stored values, names on id fields, plain
  *     dates. Each error says exactly how to fix it; the graph feeds it back to the model (self-correction).
  *
- * Runs on the model's pipeline BEFORE macro expansion ($user, $task, $inPeriod… are allowed here).
+ * Runs on the model's pipeline BEFORE macro expansion ($user, $task, $inPeriod… are allowed here); glossary terms
+ * ($term) are expanded first.
  */
 import type { Document } from 'mongodb';
 import { ToolInputError, type QueryEngine } from '../analytics/engine.js';
@@ -14,6 +15,7 @@ import type { CollectionName } from '../db/projections.js';
 import type { ScannedSchema } from '../db/schema-scan.js';
 import { COLLECTIONS, isAllowedPath, isCollection } from './schema.js';
 import { resolvePeriod } from '../semantic/dates.js';
+import { glossary } from '../semantic/glossary.js';
 
 export const ALLOWED_STAGES = new Set([
   '$match', '$group', '$project', '$addFields', '$set', '$unset', '$unwind', '$lookup', '$graphLookup', '$sort', '$limit',
@@ -42,6 +44,9 @@ export async function validateQuery(q0: ModelQuery, engine: QueryEngine): Promis
   if (!isCollection(q0.collection)) err(`Unknown collection "${q0.collection}". Collections: ${COLLECTIONS.join(', ')}.`);
   const schema = await engine.getSchema();
   const q = structuredClone(q0) as ModelQuery & { collection: CollectionName };
+  // Dashboard terms ({"$term": "currently in delay"}) become their stored stages first, so everything below checks
+  // (and the answer shows) the real conditions.
+  q.pipeline = glossary.expandTerms(q.pipeline, q.collection, notes) as Document[];
   await checkPipeline(q.pipeline, q.collection, engine, schema, notes, 0);
   return { query: q, notes };
 }
@@ -192,7 +197,9 @@ interface Ctx {
   readonly opaqueShape: boolean;
 }
 
-function hasSchemaField(schema: ScannedSchema, coll: CollectionName, p: string): boolean {
+function hasSchemaField(schema: ScannedSchema, coll: CollectionName, p0: string): boolean {
+  // Array positions ("previousSubmittedInfo.0", "developers.0") refer to the array field itself.
+  const p = p0.split('.').filter((s) => !/^\d+$/.test(s)).join('.');
   if (p === '_id') return true;
   if (!isAllowedPath(coll, p)) return false;
   const fields = schema.collections[coll]?.fields;
@@ -210,7 +217,48 @@ function checkPath(p: string, ctx: Ctx): void {
   }
   if (ctx.known.has(root) || hasSchemaField(ctx.schema, ctx.coll, p)) return;
   const fields = Object.keys(ctx.schema.collections[ctx.coll]?.fields ?? {});
-  err(`Unknown field "${p}" on ${ctx.coll}. Fields: ${fields.join(', ')}.`);
+  const related = relatedFields(ctx.schema, ctx.coll, p);
+  err(`Unknown field "${p}" on ${ctx.coll}. Fields: ${fields.join(', ')}.${related}`);
+}
+
+/** Words of a field name or description: "typeOfPlatform" -> type, of, platform. */
+const words = (s: string): string[] => s.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+
+/**
+ * Where an unknown field's concept lives in a linked collection, from the scanned links (ref ids) and descriptions:
+ * "platform" asked on tasks -> domains.typeOfPlatform, domains.name (domains.taskId = tasks._id).
+ */
+function relatedFields(schema: ScannedSchema, coll: CollectionName, missing: string): string {
+  const want = words(missing);
+  if (!want.length) return '';
+  const links: { other: CollectionName; how: string }[] = [];
+  for (const [name, c] of Object.entries(schema.collections) as [CollectionName, ScannedSchema['collections'][CollectionName]][]) {
+    if (name === coll) continue;
+    for (const f of Object.values(c.fields)) if (f.ref === coll) links.push({ other: name, how: `${name}.${f.path} = ${coll}._id` });
+  }
+  for (const f of Object.values(schema.collections[coll]?.fields ?? {})) {
+    if (f.ref && f.ref !== coll) links.push({ other: f.ref, how: `${coll}.${f.path} = ${f.ref}._id` });
+  }
+  // Same field name first, then words in the field name, then words in its description.
+  const score = (path: string, description = ''): number => {
+    if (path.toLowerCase() === missing.toLowerCase()) return 100;
+    const inPath = words(path); const inDesc = words(description);
+    return want.reduce((n, w) => n + (inPath.includes(w) ? 3 : 0) + (inDesc.includes(w) ? 1 : 0), 0);
+  };
+  const byColl = new Map<CollectionName, string[]>();
+  for (const { other, how } of links) byColl.set(other, [...(byColl.get(other) ?? []), how]);
+  const hits: string[] = [];
+  for (const [other, hows] of byColl) {
+    const found = Object.values(schema.collections[other]?.fields ?? {})
+      .filter((f) => f.path.split('.').length <= 2)
+      .map((f) => ({ path: `${other}.${f.path}`, s: score(f.path, f.description) }))
+      .filter((x) => x.s > 0)
+      .sort((a, b) => b.s - a.s)
+      .slice(0, 4)
+      .map((x) => x.path);
+    if (found.length) hits.push(`${found.join(', ')} (join: ${hows.join(' or ')})`);
+  }
+  return hits.length ? ` Related fields in linked collections: ${hits.join('; ')}.` : '';
 }
 
 /** Field references inside expressions: strings "$field.path" (not "$$variables"). */
@@ -234,8 +282,70 @@ async function checkMatch(m: Document, ctx: Ctx): Promise<void> {
     if (k === '$expr') { refs(v, ctx); continue; }
     if (k.startsWith('$')) continue;
     checkPath(k, ctx);
-    if (!ctx.shaped) await checkValue(k, v, m, ctx);
+    if (!ctx.shaped) {
+      await retargetMacros(k, m, ctx);
+      await checkValue(k, m[k], m, ctx);
+    }
   }
+}
+
+/** Collection whose id each macro stands for. */
+const ID_MACROS: Record<string, CollectionName> = { $task: 'tasks', $user: 'users' };
+const MACRO_EXAMPLE: Record<string, string> = { $task: 'RD-652', $user: 'Ajay Chauhan' };
+
+/**
+ * {"$task": "RD-655"} / {"$user": "Ajay"} mean "this task / person". Make them fit the field they are used on, from the
+ * field's scanned type: an id field of that collection (or its _id) keeps the macro (-> ObjectId at expansion); a text
+ * field gets the canonical text (the exact project code / the person's full name). Several values
+ * ({"$task": ["A","B"]} or {"$task": {"$in": [...]}}) become {"$in": [{"$task": "A"}, {"$task": "B"}]}.
+ */
+async function retargetMacros(field: string, parent: Document, ctx: Ctx): Promise<void> {
+  const def = ctx.schema.collections[ctx.coll]?.fields[field];
+  const holdsIdsOf = field === '_id' ? ctx.coll : def?.type === 'objectId' ? def.ref : undefined;
+  const fix = async (x: unknown): Promise<unknown> => {
+    if (Array.isArray(x)) return Promise.all(x.map(fix));
+    if (!isObj(x)) return x;
+    const keys = Object.keys(x);
+    const macro = keys.length === 1 ? keys[0] as string : '';
+    const target = ID_MACROS[macro];
+    if (!target) {
+      // Only descend into value operators: {"$in": [{"$task": …}]}, {"$ne": {"$user": …}}.
+      const out: Document = {};
+      for (const [k, y] of Object.entries(x)) out[k] = VALUE_OPS.has(k) ? await fix(y) : y;
+      return out;
+    }
+    const arg = x[macro];
+    const list = Array.isArray(arg) ? arg : isObj(arg) && Array.isArray(arg['$in']) && Object.keys(arg).length === 1 ? arg['$in'] as unknown[] : undefined;
+    if (list) return { $in: await Promise.all(list.map((a) => fix({ [macro]: a }))) };
+    if (typeof arg !== 'string' || !arg.trim()) {
+      err(`${macro} takes one value as text, e.g. {"${macro}": "${MACRO_EXAMPLE[macro] ?? ''}"}; for several use {"$in": [{"${macro}": "A"}, {"${macro}": "B"}]}.`);
+    }
+    const text = (arg as string).trim();
+    if (holdsIdsOf === target) return x;
+    if (def?.type === 'string') {
+      // Only a text field that actually stores project codes / names (projectCode, timeLogs.qaPersonName).
+      const canonical = target === 'tasks' ? await taskCode(text, ctx.engine) : (await ctx.engine.findOneUser(text)).name;
+      const stored = await ctx.engine.distinctStrings(ctx.coll, field);
+      if (stored.some((s) => s.trim() === canonical)) {
+        if (canonical !== text) ctx.notes.push(`${field}: "${text}" = ${canonical}`);
+        return canonical;
+      }
+    }
+    const idFields = [
+      ...(ctx.coll === target ? ['_id'] : []),
+      ...Object.values(ctx.schema.collections[ctx.coll]?.fields ?? {}).filter((f) => f.ref === target).map((f) => f.path),
+    ];
+    return err(`${macro} stands for a ${target === 'tasks' ? 'task' : 'person'}, but ${ctx.coll}.${field} does not hold ${target} ids. `
+      + (idFields.length ? `On ${ctx.coll} use it on ${idFields.join(' or ')}.` : `${ctx.coll} has no field holding ${target} ids: $lookup ${target} or query another collection.`));
+  };
+  parent[field] = await fix(parent[field]);
+}
+
+/** The stored project code for what the user wrote ("rd 655" -> "RD-655"). */
+async function taskCode(raw: string, engine: QueryEngine): Promise<string> {
+  const want = raw.toUpperCase().replace(/^([A-Z]+)\s*-?\s*(\d+)$/, '$1-$2');
+  const code = (await engine.projectCodes()).find((c) => c.toUpperCase() === want);
+  return code ?? err(`No task with project code "${raw}".`);
 }
 
 /** Value rules for a field condition in $match, checked against the scanned schema and real DB values. */
@@ -289,17 +399,16 @@ async function checkValue(field: string, v: unknown, parent: Document, ctx: Ctx)
       }
     }
     if (isObj(v) && typeof v['$regex'] === 'string') {
+      const flags = typeof v['$options'] === 'string' ? v['$options'] : '';
+      let re: RegExp;
+      try { re = new RegExp(v['$regex'], flags); } catch { return err(`Invalid regex "${v['$regex']}" on ${ctx.coll}.${field}.`); }
       const known = await ctx.engine.distinctStrings(ctx.coll, field);
-      if (known.length > 0) {
-        const flags = typeof v['$options'] === 'string' ? v['$options'] : '';
-        try {
-          const re = new RegExp(v['$regex'], flags);
-          if (!known.some((k) => re.test(k))) {
-            err(`Regex "${v['$regex']}" on ${ctx.coll}.${field} matched no stored values. Sample values: ${known.slice(0, 10).join(' | ')}.`);
-          }
-        } catch {
-          err(`Invalid regex "${v['$regex']}" on ${ctx.coll}.${field}.`);
-        }
+      // Stored values may carry stray whitespace ("\thttps://…"): compare trimmed too.
+      if (known.length > 0 && !known.some((k) => re.test(k) || re.test(k.trim()))) {
+        // A list of known values (status, region…): the pattern is wrong. Free text / names: "nothing matches" can be
+        // the true answer, so the query runs and the empty-result check decides.
+        if (isEnum) err(`Regex "${v['$regex']}" on ${ctx.coll}.${field} matched no stored values. Stored values: ${known.slice(0, 25).join(' | ')}.`);
+        ctx.notes.push(`${field}: no stored value matches /${v['$regex']}/`);
       }
     }
   }

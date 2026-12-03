@@ -1,0 +1,458 @@
+{
+  "_about": "Business terms as the TMS dashboard defines them (D:/work/ACT-TMS-Dashboard, read-only). Each term is a pipeline stage the bot writes as {\"$term\": \"<term>\"}; the server puts the stored stages in its place. Edit this file, not the code, when a dashboard rule changes. 'source' says where the rule comes from; tests in tests/cases check the numbers with plain MongoDB.",
+  "terms": [{
+      "term": "total",
+      "aliases": ["all domains",
+        "total domains",
+        "dashboard total"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Total' card: every domain row of an existing task. \"Total tasks\" = count of the tasks collection (one record per project code); say which one is counted.",
+      "source": "backend/controllers/taskController.js getTaskPageStats: total",
+      "stages": [{ "$match": {}
+        }]
+    },
+    {
+      "term": "pending",
+      "aliases": ["pending tasks",
+        "pending domains"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Pending' card: domains whose status is exactly \"pending\" (not every unfinished domain; for that use the term \"open\").",
+      "source": "taskController.js getTaskPageStats: pending",
+      "stages": [{ "$match": { "status": "pending" }
+        }]
+    },
+    {
+      "term": "in-progress",
+      "aliases": ["in progress",
+        "inprogress"],
+      "collection": "domains",
+      "meaning": "Dashboard 'In-Progress' card: domains whose status is exactly \"in-progress\".",
+      "source": "taskController.js getTaskPageStats: inProgress",
+      "stages": [{ "$match": { "status": "in-progress" }
+        }]
+    },
+    {
+      "term": "delayed",
+      "aliases": ["delayed tasks",
+        "delayed domains",
+        "delayed status"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Delayed' card: domains whose status is exactly \"delayed\" (the dashboard sets it on weekdays when a non-R&D Under-Development domain passes its target date). For everything late right now use \"currently in delay\".",
+      "source": "taskController.js getTaskPageStats: delayed; getTaskPageDomains step 2.3",
+      "stages": [{ "$match": { "status": "delayed" }
+        }]
+    },
+    {
+      "term": "currently in delay",
+      "aliases": ["currently delayed",
+        "in delay",
+        "overdue",
+        "running late",
+        "behind schedule",
+        "late right now",
+        "past target date"],
+      "collection": "domains",
+      "meaning": "Task page 'Currently In Delay' card: domain in an active status (delayed, in-progress, Under-Development, Submitted For QA, ReviewPending, QA Pass/Fail/Doubt/Running/Pending/Reject) AND (status delayed OR delayedCount >= 1 OR target date passed).",
+      "source": "backend/utils/response.js currentlyDelayedExpr + CURRENTLY_DELAYED_STATUSES",
+      "stages": [{ "$match": { "status": { "$in": ["delayed", "in-progress", "Under-Development", "Submitted For QA", "ReviewPending", "QA Pass", "QA Fail", "QA Doubt", "QA Running", "QA Pending", "QA Reject"] }, "$or": [{ "status": "delayed" }, { "delayedCount": { "$gte": 1 } }, { "targetDate": { "$lt": { "$now": true } } }] }
+        }]
+    },
+    {
+      "term": "submitted delayed",
+      "aliases": ["submitted late",
+        "delivered late",
+        "completed late",
+        "submitted after delay",
+        "submitted after target date",
+        "completed after target date"],
+      "collection": "domains",
+      "meaning": "Task page 'Submitted Delayed' card: submitted domains with a developer that were delayed at some point (delayedCount >= 1) or completed after their target date.",
+      "source": "taskController.js getTaskPageStats: submittedDelayed",
+      "stages": [{ "$match": { "status": "submitted", "developers.0": { "$exists": true }, "$or": [{ "delayedCount": { "$gte": 1 } }, { "$expr": { "$and": [{ "$eq": [{ "$type": "$completeDate" }, "date"] }, { "$eq": [{ "$type": "$targetDate" }, "date"] }, { "$gt": ["$completeDate", "$targetDate"] }] } }] }
+        }]
+    },
+    {
+      "term": "under development",
+      "aliases": ["under-development",
+        "in development",
+        "being developed"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Under Development' card: domains whose status is exactly \"Under-Development\".",
+      "source": "taskController.js getTaskPageStats: UnderDevelopment",
+      "stages": [{ "$match": { "status": "Under-Development" }
+        }]
+    },
+    {
+      "term": "reopened",
+      "aliases": ["reopened tasks",
+        "reopened domains",
+        "reopen"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Reopened' card: reopened domains not yet submitted. Reopened = status Reopened, or a reopened copy (reopenedFrom), or earlier submissions kept (previousSubmittedInfo), or its task was created by a reopen (tasks.reopenReference); not yet submitted = status Reopened, YetToAssign, pending, in-progress, Under-Development or delayed. For reopened at any time use \"ever reopened\".",
+      "source": "backend/utils/response.js reopenedDomainExpr(activeOnly) + REOPENED_ACTIVE_STATUSES",
+      "stages": [{ "$lookup": { "from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "_task" }
+        },
+        { "$match": { "status": { "$in": ["Reopened", "YetToAssign", "pending", "in-progress", "Under-Development", "delayed"] }, "$or": [{ "status": "Reopened" }, { "reopenedFrom": { "$ne": null } }, { "previousSubmittedInfo.0": { "$exists": true } }, { "_task.reopenReference.taskId": { "$ne": null } }] }
+        }]
+    },
+    {
+      "term": "ever reopened",
+      "aliases": ["reopened at any time",
+        "reopened before",
+        "reopen history"],
+      "collection": "domains",
+      "meaning": "Domains that were reopened, whatever their status now (the reopen icon on the task page).",
+      "source": "backend/utils/response.js reopenedDomainExpr",
+      "stages": [{ "$lookup": { "from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "_task" }
+        },
+        { "$match": { "$or": [{ "status": "Reopened" }, { "reopenedFrom": { "$ne": null } }, { "previousSubmittedInfo.0": { "$exists": true } }, { "_task.reopenReference.taskId": { "$ne": null } }] }
+        }]
+    },
+    {
+      "term": "escalated",
+      "aliases": ["escalation",
+        "escalations",
+        "escalated tasks",
+        "open escalations"],
+      "collection": "domains",
+      "meaning": "Task page 'Escalated' card: domains covered by an Open escalation on their task (tasks.escalations). Escalations stored on domains are legacy and not counted.",
+      "source": "backend/utils/response.js activeEscalationExpr(\"$task.escalations\", \"$_id\")",
+      "stages": [{ "$lookup": { "from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "_task" }
+        },
+        { "$unwind": "$_task"
+        },
+        { "$match": { "$expr": { "$gt": [{ "$size": { "$filter": { "input": { "$ifNull": ["$_task.escalations", []] }, "as": "esc", "cond": { "$and": [{ "$eq": ["$$esc.status", "Open"] }, { "$in": ["$_id", { "$ifNull": ["$$esc.domainIds", []] }] }] } } } }, 0] } }
+        }]
+    },
+    {
+      "term": "review pending",
+      "aliases": ["reviewpending",
+        "pending review"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Review Pending' card: domains whose status is exactly \"ReviewPending\".",
+      "source": "taskController.js getTaskPageStats: ReviewPending",
+      "stages": [{ "$match": { "status": "ReviewPending" }
+        }]
+    },
+    {
+      "term": "yet to assign",
+      "aliases": ["unassigned",
+        "not assigned yet",
+        "yettoassign"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Yet To Assign' card: domains whose status is exactly \"YetToAssign\".",
+      "source": "taskController.js getTaskPageStats: YetToAssign",
+      "stages": [{ "$match": { "status": "YetToAssign" }
+        }]
+    },
+    {
+      "term": "in R&D",
+      "aliases": ["in-r&d",
+        "in rnd",
+        "in research"],
+      "collection": "domains",
+      "meaning": "Dashboard 'In-R&D' card: domains whose status is exactly \"in-R&D\" (R&D domains past their target date are moved here instead of delayed).",
+      "source": "taskController.js getTaskPageStats: inRAndD; getTaskPageDomains steps 2.1-2.2",
+      "stages": [{ "$match": { "status": "in-R&D" }
+        }]
+    },
+    {
+      "term": "on hold",
+      "aliases": ["on-hold",
+        "onhold",
+        "paused"],
+      "collection": "domains",
+      "meaning": "Dashboard 'On-Hold' card: domains whose status is exactly \"On-Hold\".",
+      "source": "taskController.js getTaskPageStats: OnHold",
+      "stages": [{ "$match": { "status": "On-Hold" }
+        }]
+    },
+    {
+      "term": "terminated",
+      "aliases": ["terminated tasks",
+        "terminated domains",
+        "cancelled"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Terminated' card: domains whose status is exactly \"Terminated\".",
+      "source": "taskController.js getTaskPageStats: Terminated",
+      "stages": [{ "$match": { "status": "Terminated" }
+        }]
+    },
+    {
+      "term": "submitted",
+      "aliases": ["submitted tasks",
+        "submitted domains",
+        "completed domains",
+        "delivered"],
+      "collection": "domains",
+      "meaning": "Dashboard 'Submitted' card: domains whose status is exactly \"submitted\".",
+      "source": "taskController.js getTaskPageStats: submitted",
+      "stages": [{ "$match": { "status": "submitted" }
+        }]
+    },
+    {
+      "term": "QA status",
+      "aliases": ["qa pass",
+        "qa fail",
+        "qa failed",
+        "qa doubt",
+        "qa running",
+        "qa pending",
+        "qa reject",
+        "qa rejected",
+        "in qa"],
+      "collection": "domains",
+      "meaning": "Dashboard QA cards (QA Pass, QA Fail, QA Doubt, QA Running, QA Pending, QA Reject): domains whose CURRENT status equals that value, e.g. {\"$match\": {\"status\": \"QA Pending\"}}. A status with no domains right now counts 0. qadatas.qaOutcome is the result of each QA review (for QA reviewer work), not these cards.",
+      "source": "taskController.js getTaskPageStats: QARunning / QAPass / QAFail / QADoubt / QAPending / QAReject"
+    },
+    {
+      "term": "assigned between dates",
+      "aliases": ["between",
+        "from date to date",
+        "date range",
+        "assigned from",
+        "in between"],
+      "collection": "domains",
+      "meaning": "The task page's date range filter is the task's assign date (tasks.taskAssignedDate), inclusive days. Domains in a range: {\"$lookup\": {\"from\": \"tasks\", \"localField\": \"taskId\", \"foreignField\": \"_id\", \"as\": \"_task\"}} then {\"$match\": {\"_task.taskAssignedDate\": {\"$inPeriod\": [\"2026-11-29\", \"2026-12-02\"]}}}. Tasks in a range: tasks.taskAssignedDate.",
+      "source": "taskController.js getTaskPageDomains step 4 (assignFrom / assignTo on taskAssignedDate)"
+    },
+    {
+      "term": "QA dashboard rounds",
+      "aliases": ["qa performance",
+        "qa person",
+        "qa reviewer",
+        "qa pass rate",
+        "qa total",
+        "per qa person",
+        "qa people",
+        "reviewed by"],
+      "collection": "qadatas",
+      "meaning": "QA dashboard rows: one per QA round (qadatas record) linked to a domain as its current or an earlier round; Terminated domains without a QA outcome, and earlier rounds of a domain completed without a new round, are left out. Adds qaResult: for a domain's current round, \"QA Pass\" when the domain is QA Pass / submitted / ReviewPending, else the outcome (or the domain status); for an earlier round, its outcome (\"QA Pass\" when it was picked but has none). Per QA person: $unwind \"$assignedTo\" then $group on \"$assignedTo\": total {$sum: 1}, passed = qaResult \"QA Pass\". qaResult is one of QA Pass, QA Fail, QA Doubt, QA Reject, QA Skipped, or the domain's QA status while in progress (QA Pending, Assigned, QA Running, Revised File).",
+      "source": "backend/controllers/qaController.js getQAStats + buildQAAssigneeCondition + archivedRoundStatus",
+      "stages": [{ "$lookup": { "from": "domains", "let": { "rid": "$_id" }, "pipeline": [{ "$match": { "$expr": { "$or": [{ "$eq": ["$qaData", "$$rid"] }, { "$in": ["$$rid", { "$ifNull": ["$qaDataHistory", []] }] }] } } }], "as": "_domain" }
+        },
+        { "$unwind": "$_domain"
+        },
+        { "$match": { "$expr": { "$or": [{ "$ne": [{ "$ifNull": ["$_domain.qaData", null] }, null] }, { "$eq": [{ "$ifNull": ["$_domain.completeDate", null] }, null] }] } }
+        },
+        { "$match": { "$expr": { "$not": [{ "$and": [{ "$eq": ["$_domain.status", "Terminated"] }, { "$not": [{ "$in": ["$qaOutcome", ["QA Pass", "QA Fail", "QA Doubt", "QA Reject"]] }] }] }] } }
+        },
+        { "$addFields": { "qaResult": { "$cond": [{ "$eq": ["$_domain.qaData", "$_id"] }, { "$cond": [{ "$in": ["$_domain.status", ["QA Pass", "submitted", "ReviewPending"]] }, "QA Pass", { "$ifNull": ["$qaOutcome", "$_domain.status"] }] }, { "$ifNull": ["$qaOutcome", { "$cond": [{ "$gt": [{ "$size": { "$ifNull": ["$assignedTo", []] } }, 0] }, "QA Pass", "QA Skipped"] }] }] } }
+        }]
+    },
+    {
+      "term": "open",
+      "aliases": ["open domains",
+        "active domains",
+        "not finished",
+        "unfinished",
+        "yet to be done",
+        "still open",
+        "not completed"],
+      "collection": "domains",
+      "meaning": "Chatbot definition (no dashboard card): every domain not finished, i.e. status not submitted and not Terminated.",
+      "source": "chatbot",
+      "stages": [{ "$match": { "status": { "$nin": ["submitted", "Terminated"] } }
+        }]
+    },
+    {
+      "term": "R&D page domains",
+      "aliases": ["r&d tasks page",
+        "r&d page",
+        "moved to r&d",
+        "r&d work",
+        "went to r&d",
+        "in r&d ever"],
+      "collection": "domains",
+      "meaning": "R&D Tasks page: domains of an R&D-type task (tasks.taskType \"R&D\"), or in status in-R&D, or moved to R&D at some point (inRDCount > 0). Not the same as the R&D department (tasks.department \"R&D\").",
+      "source": "backend/controllers/feasibleController.js getRDTaskPageStats",
+      "stages": [{ "$lookup": { "from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "_task" }
+        },
+        { "$match": { "$or": [{ "_task.taskType": "R&D" }, { "status": "in-R&D" }, { "inRDCount": { "$gt": 0 } }] }
+        }]
+    },
+    {
+      "term": "not feasible",
+      "aliases": ["not feasible domains",
+        "infeasible",
+        "feasible no",
+        "not possible"],
+      "collection": "domains",
+      "meaning": "Not Feasible list: submitted domains whose submission says not feasible (submission.feasible not true) and that are not partially feasible.",
+      "source": "feasibleController.js getNotFeasibleTasks + utils/response.js partialFeasibleMatch(false)",
+      "stages": [{ "$match": { "status": "submitted", "submission.feasible": { "$nin": [true, "true"] }, "submission.partialFeasible": { "$nin": [true, "true"] } }
+        }]
+    },
+    {
+      "term": "partially feasible",
+      "aliases": ["partial feasible",
+        "partly feasible"],
+      "collection": "domains",
+      "meaning": "Partial Feasible list: submitted, not fully feasible, marked partially feasible.",
+      "source": "feasibleController.js getNotFeasibleTasks?partial=true",
+      "stages": [{ "$match": { "status": "submitted", "submission.feasible": { "$nin": [true, "true"] }, "submission.partialFeasible": { "$in": [true, "true"] } }
+        }]
+    },
+    {
+      "term": "feasible submitted",
+      "aliases": ["feasible domains",
+        "feasible",
+        "sales outcomes",
+        "sales outcome page",
+        "submitted feasible"],
+      "collection": "domains",
+      "meaning": "Sales Outcomes page scope: submitted domains whose submission is feasible. Their sales result is salesOutcome (Client rejected solution, Solution cost high, Project on board, In discussion, Lost; empty = no outcome yet). Add {\"$match\": {\"salesOutcome\": \"<value>\"}} or {\"salesOutcome\": null} after the term.",
+      "source": "backend/controllers/salesOutcomeController.js FEASIBLE_SUBMITTED_MATCH / computeSubmittedDomainsStats",
+      "stages": [{ "$match": { "status": "submitted", "submission.feasible": { "$in": [true, "true"] } }
+        }]
+    },
+    {
+      "term": "no sales outcome",
+      "aliases": ["without sales outcome",
+        "sales outcome pending",
+        "no outcome yet",
+        "outcome not set"],
+      "collection": "domains",
+      "meaning": "Sales Outcomes page \"No outcome\" card: feasible submitted domains whose salesOutcome is not set.",
+      "source": "salesOutcomeController.js computeSubmittedDomainsStats (noOutcome)",
+      "stages": [{ "$match": { "status": "submitted", "submission.feasible": { "$in": [true, "true"] }, "salesOutcome": null }
+        }]
+    },
+    {
+      "term": "project posted",
+      "aliases": ["projects posted",
+        "posted to client",
+        "project on board",
+        "on board",
+        "won projects"],
+      "collection": "domains",
+      "meaning": "Task page \"Project Posted\" card: submitted, feasible domains posted to the client (postedToClient true, set when the sales outcome is \"Project on board\").",
+      "source": "taskController.js getTaskPageStats: ProjectPosted; salesOutcomeController.js updateDomainPostedStatus",
+      "stages": [{ "$match": { "status": "submitted", "submission.feasible": { "$in": [true, "true"] }, "postedToClient": true }
+        }]
+    },
+    {
+      "term": "submitted on time",
+      "aliases": ["on time",
+        "on-time",
+        "delivered on time",
+        "completed on time",
+        "within target date"],
+      "collection": "domains",
+      "meaning": "Performance report \"On time\": submitted, never delayed (delayedCount 0) and completed on or before the target date (or no target date).",
+      "source": "backend/controllers/performanceController.js getPerformanceReport: isOnTime",
+      "stages": [{ "$match": { "status": "submitted", "delayedCount": 0, "$or": [{ "targetDate": null }, { "$expr": { "$lte": ["$completeDate", "$targetDate"] } }] }
+        }]
+    },
+    {
+      "term": "performance report rows",
+      "aliases": ["performance report",
+        "developer performance",
+        "developer wise performance",
+        "performance of developers",
+        "tl performance",
+        "team performance",
+        "on time vs delayed"],
+      "collection": "domains",
+      "meaning": "Performance report: one row per developer per domain (domains with a developer). Adds isCompleted (submitted), isOnTime (submitted, delayedCount 0, completed by target date), isDelayed (submitted and delayedCount > 0 or completed after target date), isPending (not submitted and not Terminated), isTerminated. Then group on \"$developers\" and sum each with $cond. The report's date range is the domain assign date (domains.assignDate). Per TL: the developer's reportingTo user with role TL.",
+      "source": "performanceController.js getPerformanceReport (steps 4-9)",
+      "stages": [{ "$match": { "developers.0": { "$exists": true } }
+        },
+        { "$unwind": "$developers"
+        },
+        { "$addFields": { "isCompleted": { "$eq": ["$status", "submitted"] }, "isTerminated": { "$eq": ["$status", "Terminated"] }, "isPending": { "$and": [{ "$ne": ["$status", "submitted"] }, { "$ne": ["$status", "Terminated"] }] }, "isDelayed": { "$and": [{ "$eq": ["$status", "submitted"] }, { "$or": [{ "$gt": ["$delayedCount", 0] }, { "$and": [{ "$ne": ["$targetDate", null] }, { "$ne": ["$completeDate", null] }, { "$gt": ["$completeDate", "$targetDate"] }] }] }] }, "isOnTime": { "$and": [{ "$eq": ["$status", "submitted"] }, { "$eq": ["$delayedCount", 0] }, { "$or": [{ "$eq": ["$targetDate", null] }, { "$lte": ["$completeDate", "$targetDate"] }] }] } }
+        }]
+    },
+    {
+      "term": "developer summary rows",
+      "aliases": ["developer summary",
+        "developer work summary",
+        "dev summary",
+        "iterations",
+        "rejections per developer",
+        "r&d completed"],
+      "collection": "domains",
+      "meaning": "Developer Summary page: one row per developer per domain (a shared domain counts for every developer). Adds submitted, delayed (submitted and delayedCount >= 1 or completed after target date), rdCompleted (submitted and R&D task or moved to R&D), iterations (this developer had the domain rejected back at least once, rejectHistory). Its date range is the developer assign date (domains.devloperAssignDate). Group on \"$developers\".",
+      "source": "backend/controllers/devSummaryController.js loadDeveloperSummary (counting rules)",
+      "stages": [{ "$lookup": { "from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "_task" }
+        },
+        { "$unwind": "$developers"
+        },
+        { "$addFields": { "submitted": { "$eq": ["$status", "submitted"] }, "delayed": { "$and": [{ "$eq": ["$status", "submitted"] }, { "$or": [{ "$gte": [{ "$ifNull": ["$delayedCount", 0] }, 1] }, { "$and": [{ "$eq": [{ "$type": "$completeDate" }, "date"] }, { "$eq": [{ "$type": "$targetDate" }, "date"] }, { "$gt": ["$completeDate", "$targetDate"] }] }] }] }, "rdCompleted": { "$and": [{ "$eq": ["$status", "submitted"] }, { "$or": [{ "$in": ["R&D", { "$ifNull": ["$_task.taskType", []] }] }, { "$gte": [{ "$ifNull": ["$inRDCount", 0] }, 1] }] }] }, "iterations": { "$gt": [{ "$ifNull": [{ "$first": { "$map": { "input": { "$filter": { "input": { "$ifNull": ["$rejectHistory", []] }, "as": "rh", "cond": { "$eq": ["$$rh.developerId", "$developers"] } } }, "as": "r", "in": "$$r.count" } } }, 0] }, 0] } }
+        }]
+    },
+    {
+      "term": "KPI submitted domains",
+      "aliases": ["kpi",
+        "kpi domains",
+        "kpi count",
+        "feasibility count",
+        "poc count",
+        "r&d count",
+        "kpi benchmark"],
+      "collection": "domains",
+      "meaning": "Developer KPI inputs: submitted domains of R&D-department tasks, with kpiCategory = \"R&D\" (moved to R&D, inRDCount >= 1), \"POC\" (POC task) or \"Feasibility\" (any other task type). The KPI period is the complete date (domains.completeDate). The KPI SCORE itself (Feasibility 25% + POC 25% + R&D 30% + QA 20%, against monthly benchmarks and designation tiers) is only on the KPI page: give these counts and say so, never invent a score.",
+      "source": "backend/controllers/kpi/kpiController.js getTeamCounts + calcFinalKPI",
+      "stages": [{ "$lookup": { "from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "_task" }
+        },
+        { "$match": { "status": "submitted", "_task.department": "R&D" }
+        },
+        { "$addFields": { "kpiCategory": { "$switch": { "branches": [{ "case": { "$gte": [{ "$ifNull": ["$inRDCount", 0] }, 1] }, "then": "R&D" }, { "case": { "$in": ["POC", { "$ifNull": ["$_task.taskType", []] }] }, "then": "POC" }], "default": "Feasibility" } } }
+        }]
+    },
+    {
+      "term": "KPI scores",
+      "aliases": ["kpi score",
+        "final kpi",
+        "qa kpi",
+        "tl kpi",
+        "atl kpi",
+        "kpi scorecard",
+        "team kpi"],
+      "collection": "domains",
+      "meaning": "KPI scores are computed by the dashboard, not stored: developer KPI = 25% Feasibility + 25% POC + 30% R&D + 20% QA (benchmarks from monthly snapshots, R&D points by designation tier, QA by average iterations); TL/ATL KPI = 40% R&D + 20% tasks + 20% client + 20% QA against monthly targets; QA KPI = 50% files score + 50% max(0, errors score - NO ERROR penalty). Do not compute a score: give the underlying counts (\"KPI submitted domains\", \"developer summary rows\", \"QA dashboard rounds\") and say the score is on the KPI page.",
+      "source": "kpi/kpiController.js, kpi/teamKpiController.js, kpi/qaKpiController.js"
+    },
+    {
+      "term": "per TL summary",
+      "aliases": ["tl wise",
+        "per tl",
+        "by team lead",
+        "team lead summary",
+        "tl table"],
+      "collection": "domains",
+      "meaning": "Dashboard TL table: domain rows grouped by each TL of the task ($lookup tasks, $unwind \"$_task.assignedToTL\", group on it; users with role TL only) with status columns (pending, in-progress, in-R&D, submitted, delayed, Reopened, Terminated, ReviewPending, Under-Development). The developer table groups domains on each developer ($unwind \"$developers\").",
+      "source": "taskController.js getTLDomainStats / getDeveloperDomainStats"
+    },
+    {
+      "term": "monthly status chart",
+      "aliases": ["this month status",
+        "monthly stats",
+        "month wise status",
+        "assigned this month"],
+      "collection": "domains",
+      "meaning": "Dashboard monthly chart: domains whose assignDate is in the current month, counted by status: {\"$match\": {\"assignDate\": {\"$inPeriod\": \"this_month\"}}} then group on \"$status\".",
+      "source": "taskController.js getMonthlyDomainStats"
+    },
+    {
+      "term": "escalation list",
+      "aliases": ["escalations raised",
+        "resolved escalations",
+        "escalation status",
+        "who raised escalation"],
+      "collection": "tasks",
+      "meaning": "Escalations page: escalations stored on R&D tasks (tasks.escalations: title, status Open | Resolved, raisedBy, raisedAt, domainIds). Its date range is raisedAt. Query tasks: {\"$unwind\": \"$escalations\"}, then match escalations.status / escalations.raisedAt. Escalations on domains are legacy.",
+      "source": "backend/controllers/escalationController.js getEscalationList; models/Escalation.js"
+    },
+    {
+      "term": "QA team performance",
+      "aliases": ["qa sessions",
+        "qa files",
+        "first time done",
+        "revised done",
+        "qa time per person"],
+      "collection": "qadatas",
+      "meaning": "The QA Team Performance page counts QA sessions (pick -> verdict) from each QA record's history, this month by default; that history is not available to the bot. Answer with \"QA dashboard rounds\" (one row per QA round) and say the session counts are on that page.",
+      "source": "backend/controllers/qaTeamPerformanceController.js getQATeamPerformance"
+    }]
+}

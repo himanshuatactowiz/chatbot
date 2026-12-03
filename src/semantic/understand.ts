@@ -15,10 +15,12 @@ import type { QueryEngine } from '../analytics/engine.js';
 import type { Extracted } from '../analytics/extract.js';
 import type { ModelConfig } from '../config/schema.js';
 import type { ScannedField } from '../db/schema-scan.js';
-import { chatInvoke } from '../llm/ollama.js';
-import { currentMetrics } from '../perf/metrics.js';
+import { CONTEXT_SHARE, fitPrompt, PromptTooLargeError } from '../llm/budget.js';
+import { chatCall } from '../llm/ollama.js';
+import { perfNote } from '../perf/metrics.js';
 import { DATE_TOKENS_HELP, ymd } from './dates.js';
 import type { Example, ExampleStore } from './examples.js';
+import { Glossary, glossary as defaultGlossary } from './glossary.js';
 import { PlanSchema, type Plan } from './spec.js';
 
 const PLAN_JSON_SCHEMA = z.toJSONSchema(PlanSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>;
@@ -27,6 +29,7 @@ const RULES = `You answer questions about an internal task-management MongoDB by
 
 ROUTES:
 - "data": anything answerable from the records — counts, lists, breakdowns, rankings, KPIs, rates, comparisons, a person's work, reporting lines, targets, follow-ups, and "why is this number X / different" (write queries that check the difference).
+- "record": details of specific named things — a project code (RD-655), a website/URL, or a person — e.g. "give information of OPS-276", "what is the region / platform / target date / TL / developer / frequency / sample file format of RD-655", "who works on <URL>". Give "entities" [{kind: "task"|"domain"|"user", key}] and no queries: the full record (task fields AND its domains: status, region, website, platform, developers, dates) is fetched and the question answered from it. Counting or comparing many records is "data", not "record".
 - "rag": describe or explain the text of specific records (what a project is about, brief details, what a role's permissions are).
 - "clarify": the question cannot be understood (give clarification + options). "out_of_scope": not about this data.
 
@@ -45,19 +48,27 @@ QUERIES (route "data"): 1 to 3 queries, each {purpose, collection, pipeline}.
 - Records belonging to deleted tasks are excluded automatically.
 - present.kind: "number" for one value, "table" for rows, "chart" for trends over time or breakdowns worth plotting.
 - termsNotUsed: if a value under "Recognised in the question" is not a filter condition, list it here with the reason (e.g. {"term": "<word>", "reason": "not used as a filter"}).
-- Follow-ups: use PREVIOUS ANSWER (its queries and results) to resolve "those", "same", "why", and keep its conditions unless the user changes them.`;
+- Follow-ups: use PREVIOUS ANSWER (its queries and results) to resolve "those", "same", "why", and keep its conditions unless the user changes them.
+
+BUSINESS TERMS (dashboard definitions, config/glossary.json):
+- When the question uses a defined term (see "Definitions for this question"), put the stage {"$term": "<term>"} where its conditions belong (usually first) and add only the other conditions asked. Never re-type or change a term's conditions, and never guess a status instead of a term.
+- "How many tasks are <term / status>": the dashboard counts domain rows, so give BOTH numbers from domains: after the term, {"$group": {"_id": null, "domains": {"$sum": 1}, "tasks": {"$addToSet": "$taskId"}}} then {"$project": {"_id": 0, "domains": 1, "tasks": {"$size": "$tasks"}}}. A question that says "domains" or "websites" counts domains only.
+- Completed on time vs late (without a term): $expr comparing "$completeDate" and "$targetDate".
+- A business word that is not a defined term, not a stored value and could mean several things: use route "clarify" (options: the closest terms / stored values) instead of guessing.`;
 
 export interface UnderstandInput {
   question: string;
   extracted?: Extracted | undefined;
   /** Previous answer of the conversation: its queries and a digest of its results (follow-ups, "why"). */
   previous?: string | undefined;
+  /** A shorter version of `previous`, used when the prompt has to be trimmed to fit the context window. */
+  previousShort?: string | undefined;
   /** Previous attempts and what was wrong with them (repair rounds). */
   feedback?: { plan: unknown; problem: string }[];
   signal?: AbortSignal | undefined;
 }
 
-export interface Understood { plan: Plan; examples: string[]; raw: string }
+export interface Understood { plan: Plan; examples: string[]; raw: string; /** What was shrunk to fit the context window. */ trimmed: string[] }
 
 /** Example plans without empty defaults: same meaning, fewer prompt tokens. */
 export function compactPlan(plan: Plan): unknown {
@@ -69,15 +80,16 @@ export function compactPlan(plan: Plan): unknown {
   return strip(plan);
 }
 
-function formatField(f: ScannedField): string {
+function formatField(f: ScannedField, maxValues = 25): string {
   let kind: string;
   if (f.type === 'objectId' && f.ref === 'users') kind = `user id${f.isArray ? '(s)' : ''}`;
   else if (f.type === 'objectId' && f.ref === 'tasks') kind = 'task id (shown as project code)';
   else if (f.type === 'objectId' && f.ref) kind = `id of ${f.ref}`;
   else if (f.distinctValues?.length) {
-    const vals = f.distinctValues.slice(0, 25).join(' | ');
-    const extra = f.distinctValues.length > 25 ? ` … +${f.distinctValues.length - 25} more` : '';
-    kind = `enum: ${vals}${extra}`;
+    const vals = f.distinctValues.slice(0, maxValues).join(' | ');
+    const extra = f.distinctValues.length > maxValues ? ` … +${f.distinctValues.length - maxValues} more` : '';
+    const idle = f.inactiveValues?.length ? `; no records right now: ${f.inactiveValues.join(', ')}` : '';
+    kind = `enum: ${vals}${extra}${idle}`;
   } else if (f.type === 'string') kind = f.isArray ? 'text[]' : 'text';
   else kind = `${f.type}${f.isArray ? '[]' : ''}`;
   const entry = `${f.path} (${kind}${f.description ? ` — ${f.description}` : ''})`;
@@ -102,73 +114,113 @@ function collapseDynamicRoot(root: string, fields: ScannedField[]): string {
   return `${root} (nested object/array)`;
 }
 
-export class Understander {
-  private schema: Promise<string> | undefined;
-  private warnedSchemaSize = false;
+/** Stored values listed per enum field in the full schema, and when the prompt has to be trimmed. */
+const SCHEMA_VALUES_FULL = 25;
+const SCHEMA_VALUES_SHORT = 8;
 
-  constructor(private readonly engine: QueryEngine, private readonly examples: ExampleStore) {
-    engine.onClear(() => { this.schema = undefined; this.warnedSchemaSize = false; });
+export class Understander {
+  private readonly schema = new Map<number, Promise<string>>();
+
+  constructor(private readonly engine: QueryEngine, private readonly examples: ExampleStore, private readonly glossary: Glossary = defaultGlossary) {
+    engine.onClear(() => { this.schema.clear(); });
   }
 
   async understand(cfg: ModelConfig, input: UnderstandInput): Promise<Understood> {
-    const [similar, schema] = await Promise.all([this.examples.similar(cfg, input.question, 5), this.schemaText()]);
-    const staticChars = RULES.length + schema.length;
-    const estTokens = Math.ceil(staticChars / 3.5);
-    const projected = estTokens + 1000 + 1500;
-    if (!this.warnedSchemaSize && projected > 0.9 * cfg.numCtx) {
-      this.warnedSchemaSize = true;
-      console.warn(`[understand] RULES + schema is ~${estTokens} est. tokens (${staticChars} chars); with examples+output (~${projected}) it exceeds 90% of numCtx (${cfg.numCtx}).`);
+    const [similar, schemaFull, schemaShort, terms] = await Promise.all([
+      this.examples.similar(cfg, input.question, 5), this.schemaText(SCHEMA_VALUES_FULL), this.schemaText(SCHEMA_VALUES_SHORT),
+      this.glossary.relevant(cfg, input.question),
+    ]);
+    const exampleText = (n: number): string => similar.slice(0, n).map((e: Example) => `Q: ${e.q}\nA: ${JSON.stringify(compactPlan(e.plan))}`).join('\n');
+    const definitions = (n: number): string => (n && terms.length ? `\nDefinitions for this question:\n${terms.slice(0, n).map((t) => Glossary.describe(t)).join('\n')}` : '');
+    // Term names are static (cached prefix); the full definitions of the terms that fit go with the question.
+    const termNames = this.glossary.terms().filter((t) => t.stages).map((t) => t.term).join(', ');
+    const fixed = `${RULES}\n\n`;
+    const afterSchema = `\n\nDEFINED TERMS (for {"$term": …}): ${termNames}\n\nToday is ${ymd(new Date())}.\n\nEXAMPLES (verified):\n`;
+
+    // Fit prompt + reply cap in the context window: shrink the least important parts first; the rules never shrink.
+    const cap = cfg.plannerMaxTokens;
+    const limit = Math.floor(cfg.numCtx * CONTEXT_SHARE) - cap;
+    const fitted = fitPrompt([
+      { name: 'fixed', variants: [fixed + afterSchema] },
+      { name: 'schema values', variants: [schemaFull, schemaShort] },
+      { name: 'examples', variants: [5, 3, 1].map(exampleText) },
+      { name: 'definitions', variants: [definitions(4), definitions(2)] },
+      { name: 'previous answer', variants: [this.humanPrompt(input, input.previous), this.humanPrompt(input, input.previousShort ?? input.previous)] },
+    ], ['examples', 'definitions', 'previous answer', 'examples', 'schema values'], limit, (n, a, b) => (
+      n === 'examples' ? `examples ${[5, 3, 1][a]} → ${[5, 3, 1][b]}` : n === 'definitions' ? 'definitions 4 → 2' : n === 'schema values' ? `values per field ${SCHEMA_VALUES_FULL} → ${SCHEMA_VALUES_SHORT}` : `${n} shortened`));
+    if (!fitted.fits) {
+      throw new PromptTooLargeError(`This question needs about ${fitted.estTokens} prompt tokens even after trimming (${fitted.trimmed.join(', ')}), plus ${cap} for the reply, which does not fit the model's context window (numCtx ${cfg.numCtx}). Raise numCtx or lower plannerMaxTokens in the settings.`);
     }
-    const examples = similar.map((e: Example) => `Q: ${e.q}\nA: ${JSON.stringify(compactPlan(e.plan))}`).join('\n');
-    const system = `${RULES}\n\n${schema}\n\nToday is ${ymd(new Date())}.\n\nEXAMPLES (verified):\n${examples}`;
+    if (fitted.trimmed.length) {
+      perfNote(`prompt trimmed to fit numCtx ${cfg.numCtx}: ${fitted.trimmed.join(', ')}`);
+      console.warn(`[understand] prompt trimmed (~${fitted.estTokens} tokens + ${cap} reply > ${limit + cap}): ${fitted.trimmed.join(', ')}`);
+    }
+    const t = fitted.text;
+    const system = `${fixed}${t['schema values'] ?? ''}${afterSchema}${t['examples'] ?? ''}`;
+    const human = `${t['previous answer'] ?? ''}${t['definitions'] ?? ''}`;
+    const messages = [new SystemMessage(system), new HumanMessage(human)];
     const isRetry = (input.feedback?.length ?? 0) > 0;
-    const raw = await chatInvoke('understand', cfg, [new SystemMessage(system), new HumanMessage(this.humanPrompt(input))],
-      { temperature: isRetry ? 0.1 : 0, numPredict: 1500, format: PLAN_JSON_SCHEMA }, input.signal);
-    const lastLlm = currentMetrics()?.llm.at(-1);
-    if (lastLlm?.stage === 'understand' && lastLlm.promptTokens !== undefined && lastLlm.promptTokens > 0.9 * cfg.numCtx) {
-      console.warn(`[understand] promptTokens=${lastLlm.promptTokens} approaches/exceeds numCtx=${cfg.numCtx}`);
-    }
-    return { plan: parsePlan(raw), examples: similar.map((e) => e.q), raw };
-  }
+    const call = (numPredict: number) => chatCall('understand', cfg, messages, { temperature: isRetry ? 0.1 : 0, numPredict, format: PLAN_JSON_SCHEMA }, input.signal);
 
-  /** Full scanned schema with real stored values; built once (cleared on reindex) so it is a stable, cached prompt prefix. */
-  private schemaText(): Promise<string> {
-    this.schema ??= (async () => {
-      const scanned = await this.engine.getSchema();
-      const lines: string[] = ['COLLECTIONS AND FIELDS (path: kind; values):'];
-      for (const col of Object.values(scanned.collections)) {
-        const allFields = Object.values(col.fields);
-        // Collapse very wide nested objects/arrays (e.g. dynamic rule keys) to keep the prompt compact.
-        const byRoot = new Map<string, ScannedField[]>();
-        for (const f of allFields) {
-          const root = f.path.split('.')[0] as string;
-          const list = byRoot.get(root) ?? [];
-          list.push(f);
-          byRoot.set(root, list);
-        }
-        const collapsed = new Set<string>();
-        const shown: string[] = [];
-        for (const f of allFields) {
-          const root = f.path.split('.')[0] as string;
-          const rootFields = byRoot.get(root) ?? [];
-          if (rootFields.length > 20 && f.path.includes('.')) {
-            if (!collapsed.has(root)) {
-              collapsed.add(root);
-              shown.push(collapseDynamicRoot(root, rootFields));
-            }
-            continue;
-          }
-          shown.push(formatField(f));
-        }
-        lines.push(`- ${col.collection}${col.description ? `: ${col.description}` : ''}\n  ${shown.join(', ')}`);
+    // A plan cut off by the cap is invalid JSON: retry once with double the cap if it still fits, else ask for a
+    // simpler plan (the repair round). Continuing a cut-off JSON reply does not work: the schema restarts it.
+    let r = await call(cap);
+    if (r.truncated) {
+      const bigger = Math.min(cap * 2, 16384);
+      const room = Math.floor(cfg.numCtx * CONTEXT_SHARE) - fitted.estTokens;
+      if (bigger > cap && bigger <= room) {
+        perfNote(`plan cut off at ${cap} tokens, retried with ${bigger}`);
+        r = await call(bigger);
       }
-      return lines.join('\n');
-    })();
-    this.schema.catch(() => { this.schema = undefined; });
-    return this.schema;
+      if (r.truncated) throw new PlanError(`The plan was cut off at ${r.outputTokens ?? cap} tokens (plannerMaxTokens ${cap}) before it was complete.`, r.text);
+    }
+    return { plan: parsePlan(r.text), examples: similar.map((e) => e.q), raw: r.text, trimmed: fitted.trimmed };
   }
 
-  private humanPrompt(input: UnderstandInput): string {
+  /** Scanned schema with real stored values (up to `maxValues` per field); built once per size (cleared on reindex) so it is a stable, cached prompt prefix. */
+  private schemaText(maxValues: number): Promise<string> {
+    let text = this.schema.get(maxValues);
+    if (!text) {
+      text = this.buildSchemaText(maxValues);
+      this.schema.set(maxValues, text);
+      text.catch(() => { this.schema.delete(maxValues); });
+    }
+    return text;
+  }
+
+  private async buildSchemaText(maxValues: number): Promise<string> {
+    const scanned = await this.engine.getSchema();
+    const lines: string[] = ['COLLECTIONS AND FIELDS (path: kind; values):'];
+    for (const col of Object.values(scanned.collections)) {
+      const allFields = Object.values(col.fields);
+      // Collapse very wide nested objects/arrays (e.g. dynamic rule keys) to keep the prompt compact.
+      const byRoot = new Map<string, ScannedField[]>();
+      for (const f of allFields) {
+        const root = f.path.split('.')[0] as string;
+        const list = byRoot.get(root) ?? [];
+        list.push(f);
+        byRoot.set(root, list);
+      }
+      const collapsed = new Set<string>();
+      const shown: string[] = [];
+      for (const f of allFields) {
+        const root = f.path.split('.')[0] as string;
+        const rootFields = byRoot.get(root) ?? [];
+        if (rootFields.length > 20 && f.path.includes('.')) {
+          if (!collapsed.has(root)) {
+            collapsed.add(root);
+            shown.push(collapseDynamicRoot(root, rootFields));
+          }
+          continue;
+        }
+        shown.push(formatField(f, maxValues));
+      }
+      lines.push(`- ${col.collection}${col.description ? `: ${col.description}` : ''}\n  ${shown.join(', ')}`);
+    }
+    return lines.join('\n');
+  }
+
+  private humanPrompt(input: UnderstandInput, previous = input.previous): string {
     const ex = input.extracted;
     const notes: string[] = [];
     for (const m of ex?.mentions ?? []) {
@@ -178,8 +230,13 @@ export class Understander {
       notes.push(`"${p.text}" is a person${p.names.length > 1 ? ` (${p.names.length} people match: ${p.names.slice(0, 4).join(', ')})` : p.names[0] !== p.text ? ` (${p.names[0] ?? ''})` : ''}`);
     }
     for (const c of ex?.codes ?? []) notes.push(`${c} is a project code`);
+    for (const s of ex?.sites ?? []) {
+      notes.push(s.names.length === 1
+        ? `"${s.text}" is the website (domain) "${s.names[0] ?? ''}" of task ${s.tasks.join(', ')}: match it with {"name": "${s.names[0] ?? ''}"} on domains`
+        : `"${s.text}" matches ${s.names.length} websites (domains.name): ${s.names.join(' | ')} (tasks ${s.tasks.join(', ')})`);
+    }
     let text = '';
-    if (input.previous) text += `PREVIOUS ANSWER:\n${input.previous}\n\n`;
+    if (previous) text += `PREVIOUS ANSWER:\n${previous}\n\n`;
     text += `Question: ${input.question}`;
     if (notes.length) text += `\nRecognised in the question: ${notes.join('; ')}`;
     for (const f of input.feedback ?? []) {

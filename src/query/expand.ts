@@ -42,6 +42,9 @@ export async function expand(v: unknown, ctx: ExpandContext): Promise<unknown> {
   const keys = Object.keys(v);
   if (keys.length === 1) {
     const k = keys[0] as string; const x = v[k];
+    if ((k === '$user' || k === '$task') && typeof x !== 'string') {
+      throw new ToolInputError(`${k} takes one value as text, e.g. {"${k}": "${k === '$task' ? 'RD-652' : 'Ajay Chauhan'}"}; for several use {"$in": [{"${k}": "A"}, {"${k}": "B"}]}.`);
+    }
     switch (k) {
       case '$user': {
         const u = await ctx.engine.findOneUser(String(x)); // ClarifyError when several people match

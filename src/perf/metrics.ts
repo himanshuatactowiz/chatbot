@@ -24,6 +24,8 @@ export interface LlmCallInfo {
   promptTokensPerSecond?: number;
   /** Time Ollama spent loading the model (non-zero = the model was (re)loaded for this call). */
   loadMs?: number;
+  /** The reply stopped at its token cap (done_reason "length"), not because it was finished. */
+  truncated?: boolean;
 }
 
 export interface PerfReport {
@@ -38,6 +40,10 @@ export interface PerfReport {
   outputTokens: number;
   /** Output tokens / generation time over all LLM calls of the question. */
   tokensPerSecond?: number;
+  /** Replies cut off by their token cap. */
+  truncatedCalls: number;
+  /** Things worth seeing in the log, e.g. "prompt trimmed: examples 5 → 3". */
+  notes: string[];
   llm: LlmCallInfo[];
 }
 
@@ -48,6 +54,7 @@ export class Metrics {
   embeddingCalls = 0;
   embeddingCacheHits = 0;
   dbCalls = 0;
+  readonly notes: string[] = [];
   private genMs = 0;
 
   constructor(readonly model: string) {}
@@ -74,6 +81,8 @@ export class Metrics {
       dbCalls: this.dbCalls,
       promptTokens,
       outputTokens,
+      truncatedCalls: this.llm.filter((c) => c.truncated).length,
+      notes: [...this.notes],
       ...(this.genMs > 0 ? { tokensPerSecond: Math.round((outputTokens / (this.genMs / 1000)) * 10) / 10 } : {}),
       llm: this.llm.map((c) => ({ ...c, ms: r1(c.ms) })),
     };
@@ -103,9 +112,14 @@ export function perfSummary(p: PerfReport): string {
   }
   if (p.promptTokens || p.outputTokens) parts.push(`${k(p.promptTokens)}→${k(p.outputTokens)} tok`);
   if (p.tokensPerSecond) parts.push(`${p.tokensPerSecond} tok/s`);
+  if (p.truncatedCalls) parts.push(`${p.truncatedCalls} reply cut off at the token cap`);
+  if (p.notes?.length) parts.push(...p.notes);
   parts.push(`${p.embeddingCalls} embed${p.embeddingCacheHits ? ` (+${p.embeddingCacheHits} cached)` : ''}`, `${p.dbCalls} DB`);
   return parts.join(' · ');
 }
+
+/** A note for the current question's PERF line / chat log (no-op outside a question). */
+export function perfNote(note: string): void { als.getStore()?.notes.push(note); }
 
 /** Counters used by the Mongo command monitor and the embedding cache. */
 export function countDbCall(): void { const m = als.getStore(); if (m) m.dbCalls++; }
@@ -126,6 +140,7 @@ export function recordLlm(stage: Stage, model: string, ms: number, meta: Record<
   const evalNs = n('eval_duration');
   const promptNs = n('prompt_eval_duration');
   const loadNs = n('load_duration');
+  const truncated = meta?.['done_reason'] === 'length';
   const rate = (count: number | undefined, ns: number | undefined): number | undefined =>
     count !== undefined && ns ? Math.round((count / (ns / 1e9)) * 10) / 10 : undefined;
   const tps = rate(outputTokens, evalNs);
@@ -137,5 +152,6 @@ export function recordLlm(stage: Stage, model: string, ms: number, meta: Record<
     ...(tps !== undefined ? { tokensPerSecond: tps } : {}),
     ...(pps !== undefined ? { promptTokensPerSecond: pps } : {}),
     ...(loadNs !== undefined ? { loadMs: Math.round(loadNs / 1e6) } : {}),
+    ...(truncated ? { truncated } : {}),
   }, evalNs ? evalNs / 1e6 : undefined);
 }

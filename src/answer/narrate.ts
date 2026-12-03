@@ -88,7 +88,12 @@ export async function narrate(
   await chatStream('answer', cfg, [
     new SystemMessage(PROMPT),
     new HumanMessage(`QUESTION: ${question}\n\nDATA:\n${digest(runs)}`),
-  ], { temperature: 0.1, numPredict: long ? 400 : 160 }, (t) => { buffer += t; flush(false); }, signal);
+  ], {
+    temperature: 0.1,
+    numPredict: long ? cfg.summaryMaxTokens : Math.min(160, cfg.summaryMaxTokens),
+    // Cut off mid-sentence -> continued (the number check above applies to the continued text too).
+    continuations: cfg.maxContinuations,
+  }, (t) => { buffer += t; flush(false); }, signal);
   flush(true);
   return out;
 }

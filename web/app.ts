@@ -184,6 +184,18 @@ function setBusy(on: boolean): void {
   if (!on) input.focus();
 }
 
+/** An error the server reported (already in its chat log). */
+class ServerError extends Error {}
+
+function reportClientError(question: string, e: unknown): void {
+  const err = e instanceof Error ? e : new Error(String(e));
+  void fetch('/api/client-error', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionId, question: question.slice(0, 1500), message: err.message.slice(0, 1000), ...(err.stack ? { stack: err.stack.slice(0, 4000) } : {}) }),
+  }).catch(() => undefined);
+}
+
 async function send(text: string): Promise<void> {
   if (busy || !text.trim()) return;
   addUser(text);
@@ -235,7 +247,7 @@ async function send(text: string): Promise<void> {
         if (m.perf) meta.title = m.perf; // hover the timing line for the per-step breakdown
         bubble.append(meta);
       } else if (ev.event === 'error') {
-        throw new Error((d as ChatEvents['error']).message);
+        throw new ServerError((d as ChatEvents['error']).message);
       }
     }
   } catch (e) {
@@ -245,6 +257,8 @@ async function send(text: string): Promise<void> {
     } else {
       bubble.classList.add('error');
       body.textContent = `Something went wrong: ${e instanceof Error ? e.message : String(e)}`;
+      // The server logs its own failures; anything else broke here in the browser, so send it to the chat log.
+      if (!(e instanceof ServerError)) reportClientError(text, e);
     }
   } finally {
     body.classList.remove('caret');
@@ -437,7 +451,7 @@ setInterval(() => void health(), 15000);
 const drawer = $<HTMLElement>('drawer');
 const settingsForm = $<HTMLFormElement>('settingsForm');
 const settingsMsg = $<HTMLElement>('settingsMsg');
-const NUMERIC = new Set(['temperature', 'topP', 'topK', 'numCtx', 'numPredict', 'repeatPenalty', 'seed', 'maxToolIterations', 'retrievalTopK', 'minScore', 'maxContextChars']);
+const NUMERIC = new Set(['temperature', 'topP', 'topK', 'numCtx', 'numPredict', 'plannerMaxTokens', 'summaryMaxTokens', 'maxContinuations', 'repeatPenalty', 'seed', 'maxToolIterations', 'retrievalTopK', 'minScore', 'maxContextChars']);
 
 async function putConfig(key: string, value: string): Promise<boolean> {
   const res = await fetch('/api/config', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, value }) });
@@ -448,7 +462,7 @@ async function putConfig(key: string, value: string): Promise<boolean> {
 
 const GROUPS: [string, string[]][] = [
   ['Model', ['chatModel', 'embedModel', 'baseUrl', 'keepAlive']],
-  ['Generation', ['temperature', 'topP', 'topK', 'repeatPenalty', 'numCtx', 'numPredict', 'seed', 'think']],
+  ['Generation', ['temperature', 'topP', 'topK', 'repeatPenalty', 'numCtx', 'numPredict', 'plannerMaxTokens', 'summaryMaxTokens', 'maxContinuations', 'seed', 'think']],
   ['Answers', ['routerMode', 'answerMode', 'retrievalTopK', 'minScore', 'maxContextChars', 'maxToolIterations', 'showSources', 'systemPrompt']],
 ];
 const WIDE = new Set(['chatModel', 'embedModel', 'baseUrl', 'systemPrompt']);

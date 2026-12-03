@@ -27,8 +27,9 @@ import type { ModelConfig } from '../config/schema.js';
 import { search, type SearchHit } from '../index/store.js';
 import { chatStream, embedQuery } from '../llm/ollama.js';
 import { Metrics, timed, withMetrics, type PerfReport } from '../perf/metrics.js';
-import { QueryExecutor, type Prepared, type QueryRun } from '../query/execute.js';
+import { QueryExecutor, type QueryRun } from '../query/execute.js';
 import { ExampleStore } from '../semantic/examples.js';
+import { recordQueries } from '../semantic/record.js';
 import type { Plan } from '../semantic/spec.js';
 import { PlanError, Understander } from '../semantic/understand.js';
 import type { StoredDoc } from '../types.js';
@@ -92,32 +93,65 @@ const EMPTY = 'The query ran but matched nothing';
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const planKey = (cfg: ModelConfig, q: string): string => `${cfg.chatModel}|${q.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[?.!]+$/, '')}`;
 
-/** The previous answer, for the planner: what was asked, the queries and a digest of the results. */
-function previousContext(history: Turn[]): string | undefined {
+/**
+ * The previous answer, for the planner: what was asked, the queries and a digest of the results, plus a one-line
+ * memory of the questions before it ("and the one before that"). `short` is the compact form used when the prompt
+ * has to shrink to fit the context window (like hosted chats summarising older turns): no earlier questions,
+ * shorter queries and results.
+ */
+export function previousContext(history: Turn[], short = false): string | undefined {
   const last = [...history].reverse().find((t) => t.role === 'assistant');
   if (!last) return undefined;
   const idx = history.lastIndexOf(last);
-  const asked = history.slice(0, idx).reverse().find((t) => t.role === 'user')?.content;
-  const parts = [asked ? `User asked: ${truncate(asked, 300)}` : ''];
+  const userTurns = history.slice(0, idx).filter((t) => t.role === 'user');
+  const asked = userTurns.at(-1)?.content;
+  const earlier = userTurns.slice(0, -1).slice(-4).map((t) => `"${truncate(t.content, 90)}"`);
+  const parts = [
+    !short && earlier.length ? `Earlier questions in this chat (oldest first): ${earlier.join('; ')}` : '',
+    asked ? `User asked: ${truncate(asked, short ? 150 : 300)}` : '',
+  ];
   if (last.meta) {
-    parts.push(`Queries: ${truncate(JSON.stringify(last.meta.queries), 1800)}`, `Results: ${truncate(last.meta.digest, 900)}`);
-  } else parts.push(`Answer: ${truncate(last.content, 700)}`);
+    parts.push(`Queries: ${truncate(JSON.stringify(last.meta.queries), short ? 600 : 1800)}`, `Results: ${truncate(last.meta.digest, short ? 300 : 900)}`);
+  } else parts.push(`Answer: ${truncate(last.content, short ? 250 : 700)}`);
   return parts.filter(Boolean).join('\n');
 }
 
-const isEmptyRun = (r: QueryRun): boolean => !r.countName && (r.rows?.length ?? 0) === 0;
+const isZeroResult = (r: QueryRun): boolean => {
+  const rows = r.rows ?? [];
+  if (rows.length === 0) return true;
+  return Boolean(r.countName && rows.length === 1 && Number(rows[0]?.[r.countName]) === 0);
+};
 const hasConditions = (r: QueryRun): boolean => r.pipeline.some((s) => '$match' in s && Object.keys(s['$match'] as object).length > 0);
-const hasRegex = (v: unknown): boolean =>
-  Array.isArray(v) ? v.some(hasRegex) : typeof v === 'object' && v !== null && ('$regex' in v || Object.values(v).some(hasRegex));
+const hasRegexOrNarrowMatch = (v: unknown): boolean => {
+  if (Array.isArray(v)) return v.some(hasRegexOrNarrowMatch);
+  if (typeof v !== 'object' || v === null) return false;
+  return Object.entries(v).some(([k, val]) =>
+    k === '$regex' || k === '$in' || (k === 'status' && typeof val === 'string') || hasRegexOrNarrowMatch(val));
+};
 const isSuspiciousEmpty = (r: QueryRun, plan: Plan): boolean =>
-  isEmptyRun(r) &&
+  isZeroResult(r) &&
   hasConditions(r) &&
-  (r.notes.some((n) => n.includes('(fuzzy)')) || hasRegex(r.pipeline) || (plan.termsNotUsed?.length ?? 0) > 0);
+  (r.notes.some((n) => n.includes('(fuzzy)')) || hasRegexOrNarrowMatch(r.pipeline) || (plan.termsNotUsed?.length ?? 0) > 0);
 const toToolRun = (r: QueryRun): ToolRun => ({
   tool: 'query', args: { purpose: r.purpose, collection: r.collection, pipeline: r.pipeline },
   ...(r.error ? { error: r.error } : { output: { rows: r.rows ?? [], truncated: r.truncated ?? false } }),
   ...(r.notes.length ? { notes: r.notes } : {}),
 });
+
+/** Route "record": the named things (from the plan, else from what was recognised in the question) -> card queries. */
+async function toRecordPlan(p: Plan, extracted: Extracted | undefined, deps: GraphDeps): Promise<Plan> {
+  const fromQuestion: NonNullable<Plan['entities']> = [
+    ...(extracted?.codes ?? []).map((key) => ({ kind: 'task' as const, key })),
+    ...(extracted?.sites ?? []).flatMap((x) => x.names.slice(0, 1).map((key) => ({ kind: 'domain' as const, key }))),
+    ...(extracted?.people ?? []).filter((x) => x.names.length === 1).map((x) => ({ kind: 'user' as const, key: x.names[0] as string })),
+  ];
+  const entities = p.entities?.length ? p.entities : fromQuestion;
+  try {
+    return { ...p, entities, queries: await recordQueries(entities, deps.engine) };
+  } catch (e) {
+    return { ...p, route: 'clarify', clarification: `${e instanceof Error ? e.message : String(e)} Which task (project code), website or person do you mean?` };
+  }
+}
 
 export function buildGraph(deps: GraphDeps) {
   const extractor = new Extractor(deps.engine);
@@ -144,10 +178,12 @@ export function buildGraph(deps: GraphDeps) {
     onStatus(config, s.attempts === 0 ? 'understanding the question…' : 'correcting the query…');
     try {
       const u = await understander.understand(s.cfg, {
-        question: s.question, extracted: s.extracted, previous: previousContext(s.history), feedback: s.feedback, signal: config?.signal,
+        question: s.question, extracted: s.extracted, previous: previousContext(s.history), previousShort: previousContext(s.history, true),
+        feedback: s.feedback, signal: config?.signal,
       });
       let p = u.plan;
       if (s.cfg.routerMode === 'tools' && p.route === 'rag') p = { ...p, route: 'clarify', clarification: 'Which numbers or records do you want from the data?' };
+      if (p.route === 'record') p = await toRecordPlan(p, s.extracted, deps);
       return { plan: p, cachedPlan: false, attempts: s.attempts + 1, retry: false };
     } catch (e) {
       if (!(e instanceof PlanError)) throw e;
@@ -161,7 +197,7 @@ export function buildGraph(deps: GraphDeps) {
 
   const afterPlan = (s: S): 'execute' | 'retrieve' | 'respond' | 'planner' => {
     if (s.retry) return s.attempts < s.cfg.maxToolIterations ? 'planner' : 'respond';
-    if (s.plan?.route === 'data') return 'execute';
+    if (s.plan?.route === 'data' || s.plan?.route === 'record') return 'execute';
     if (s.plan?.route === 'rag') return 'retrieve';
     return 'respond';
   };
@@ -172,14 +208,17 @@ export function buildGraph(deps: GraphDeps) {
     const fail = (problem: string, extra: Partial<S> = {}) => ({ retry: canRetry, feedback: [...s.feedback, { plan: p, problem }], toolRuns: [{ tool: 'query', args: p.queries, error: problem }], ...extra });
     onStatus(config, 'running the query…');
     const now = new Date();
-    let prepared: Prepared[];
-    try {
-      prepared = await timed('verification', () => Promise.all(p.queries.map((q) => executor.prepare(q, now))));
-    } catch (e) {
+    const settled = await timed('verification', () => Promise.allSettled(p.queries.map((q) => executor.prepare(q, now))));
+    const prepared = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+    const failed = settled.flatMap((r, i) => (r.status === 'rejected' ? [{ i, e: r.reason as unknown }] : []));
+    for (const { e } of failed) {
       if (e instanceof ClarifyError) return { clarify: { question: e.question, options: e.options }, retry: false, toolRuns: [{ tool: 'query', args: p.queries, error: e.message }] };
-      if (e instanceof ToolInputError) return fail(e.message);
-      throw e;
+      if (!(e instanceof ToolInputError)) throw e;
     }
+    const problems = failed.map(({ i, e }) => `${p.queries.length > 1 ? `Query ${i + 1} (${p.queries[i]?.purpose ?? ''}): ` : ''}${(e as Error).message}`);
+    // Retry the plan while we can; once out of tries, answer with the valid queries rather than with nothing.
+    if (failed.length && (canRetry || !prepared.length)) return fail(problems.join(' '));
+    const dropped: ToolRun[] = failed.map(({ i }, k) => ({ tool: 'query', args: p.queries[i], error: `skipped: ${problems[k] ?? ''}` }));
     let runs: QueryRun[];
     try {
       runs = await timed('mongoQuery', () => Promise.all(prepared.map((x) => executor.run(x))));
@@ -192,13 +231,15 @@ export function buildGraph(deps: GraphDeps) {
     const previous = s.feedback[s.feedback.length - 1]?.plan;
     const empty = runs.find((r) => isSuspiciousEmpty(r, p));
     if (empty && canRetry && !same(previous, p) && !s.feedback.some((f) => f.problem.startsWith(EMPTY))) {
-      return { ...fail(`${EMPTY} (${empty.purpose}). If a value, field or date is wrong, fix it. If nothing matching is the correct answer, return exactly the same plan.`), runs };
+      return { ...fail(`${EMPTY} (${empty.purpose}). If a value, status list, field or date is wrong or too narrow (e.g. guessing active statuses instead of $nin finished, or status: "delayed" instead of targetDate < $now), fix it. If nothing matching is the correct answer, return exactly the same plan.`), runs };
     }
-    if (!s.history.length) {
+    // Only plans that found something are reused without the model: an empty / zero answer may be a wrong plan
+    // (the 2 Dec "delay" plan came back instantly every time it was asked).
+    if (!s.history.length && !runs.some(isZeroResult)) {
       if (planCache.size > 500) planCache.delete(planCache.keys().next().value as string);
       planCache.set(planKey(s.cfg, s.question), p);
     }
-    return { runs, retry: false, toolRuns: runs.map(toToolRun) };
+    return { runs, retry: false, toolRuns: [...runs.map(toToolRun), ...dropped] };
   };
 
   const afterExecute = (s: S): 'planner' | 'respond' => (s.retry && !s.clarify && s.attempts < s.cfg.maxToolIterations ? 'planner' : 'respond');
@@ -220,17 +261,20 @@ export function buildGraph(deps: GraphDeps) {
     if (route === 'clarify') return done(s.plan?.options?.length ? clarifyMessage({ question: s.plan.clarification ?? 'Which one do you mean?', options: s.plan.options }) : s.plan?.clarification ?? 'Could you rephrase the question?');
     if (route === 'out_of_scope') return done(OUT_OF_SCOPE);
 
-    if (route === 'data' || !route) {
+    if (route === 'data' || route === 'record' || !route) {
       const runs = s.runs.filter((r) => !r.error);
       if (!s.plan || !runs.length) return done(cannotQueryMessage(s.toolRuns));
       const env = buildEnvelope(runs, s.plan);
+      for (const t of s.toolRuns) if (t.error?.startsWith('skipped: ')) env.notes.push(`Not answered (that part could not be turned into a valid query): ${t.error.slice(9)}`);
       const md = envelopeMarkdown(env);
       const meta: TurnMeta = { queries: env.queries, digest: digest(runs, 900) };
       const onEnvelope = hook<Envelope>(config, 'onEnvelope');
       if (onEnvelope) onEnvelope(env); else emit?.(md); // data first: rendered before any summary
       let summary = '';
-      if (s.cfg.answerMode !== 'template' && worthNarrating(runs) && !config?.signal?.aborted) {
-        if (shouldNarrateWithLlm(runs, s.question, s.cfg.answerMode)) {
+      // A record card holds every field: the summary is what answers the specific question ("the region is …").
+      const isRecord = route === 'record';
+      if (s.cfg.answerMode !== 'template' && (isRecord || worthNarrating(runs)) && !config?.signal?.aborted) {
+        if (isRecord || shouldNarrateWithLlm(runs, s.question, s.cfg.answerMode)) {
           onStatus(config, 'summarising…');
           let first = true;
           summary = await narrate(s.cfg, s.question, runs, (t) => { emit?.(first && !onEnvelope ? `\n\n${t}` : t); first = false; }, config?.signal, s.cfg.answerMode === 'llm')
@@ -260,7 +304,7 @@ export function buildGraph(deps: GraphDeps) {
     let out = await chatStream('answer', s.cfg, [
       new SystemMessage(s.cfg.systemPrompt ?? DEFAULT_ANSWER_PROMPT),
       new HumanMessage(`${recent ? `PREVIOUS CONVERSATION (for reference only):\n${recent}\n\n` : ''}${parts.join('\n\n')}\n\nQUESTION: ${s.plan?.search || s.question}`),
-    ], {}, emit, config?.signal);
+    ], { continuations: s.cfg.maxContinuations }, emit, config?.signal);
     if (out.trim() === '' && !config?.signal?.aborted) { out = "I couldn't find an answer to that in the records."; emit?.(out); }
     return { answer: out };
   };
@@ -325,7 +369,7 @@ export async function ask(
     logQuestion({
       at: new Date().toISOString(), seconds: Math.round(perf.totalMs / 100) / 10, model: cfg.chatModel,
       question, plan: out.plan, cachedPlan: out.cachedPlan || undefined, attempts: out.attempts,
-      extracted: out.extracted ? { mentions: out.extracted.mentions.map((m) => `${m.collection}.${m.path}=${m.text}`), people: out.extracted.people.map((p) => p.text), codes: out.extracted.codes } : undefined,
+      extracted: out.extracted ? { mentions: out.extracted.mentions.map((m) => `${m.collection}.${m.path}=${m.text}`), people: out.extracted.people.map((p) => p.text), codes: out.extracted.codes, sites: out.extracted.sites.map((s) => s.names.join(' | ')) } : undefined,
       tools: out.toolRuns.map((r) => ({ tool: r.tool, args: r.args, notes: r.notes, error: r.error, output: r.output ? JSON.stringify(r.output).slice(0, 1500) : undefined })),
       records: out.hits.map((h) => h.doc.title), clarify: out.clarify, answer: out.answer.slice(0, 2000), perf,
     });

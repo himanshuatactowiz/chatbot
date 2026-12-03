@@ -73,6 +73,11 @@ function blocksFor(run: QueryRun, present: Plan['present'], single: boolean): Bl
   if (rows.length === 1 && nums.length >= 1 && nums.length <= 6 && keys.length === nums.length) {
     return nums.map((k) => ({ type: 'metric' as const, label: humanize(k), value: first[k] ?? null, ...(title ? { title } : {}) }));
   }
+  // One record with many fields (a task / website / person card): one line per field, empty fields left out.
+  if (rows.length === 1 && keys.length > 5) {
+    const filled = keys.filter((k) => first[k] !== null && first[k] !== undefined && first[k] !== '');
+    return [{ type: 'table', ...(title ? { title } : {}), columns: ['Field', 'Value'], rows: filled.map((k) => [humanize(k), first[k] ?? null]), total: 1, truncated: false }];
+  }
   // Label columns (names, codes, months) first: Mongo puts kept fields before computed ones, which can leave the
   // person column after the numbers.
   const all = [...new Set(rows.flatMap((r) => Object.keys(r)))];

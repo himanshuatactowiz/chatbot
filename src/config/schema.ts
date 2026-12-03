@@ -9,6 +9,12 @@ export const ModelConfigSchema = z.object({
   topK: z.number().int().min(1).max(500).default(40),
   numCtx: z.number().int().min(512).max(131072).default(16384),
   numPredict: z.number().int().min(-1).max(32768).default(768),
+  /** Longest plan the planner may write (JSON). A cut-off plan is retried once with double this. */
+  plannerMaxTokens: z.number().int().min(256).max(16384).default(2048),
+  /** Longest written summary (answerMode "llm" / comparisons); short summaries use at most 160. */
+  summaryMaxTokens: z.number().int().min(64).max(8192).default(400),
+  /** A free-text reply cut off by its token cap is continued up to this many times (0 = never). */
+  maxContinuations: z.number().int().min(0).max(5).default(2),
   repeatPenalty: z.number().min(0.5).max(2).default(1.1),
   seed: z.number().int().optional(),
   keepAlive: z.string().default('24h'),

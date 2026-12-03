@@ -30,7 +30,9 @@ question ─► extract   values, people, project codes, dates found in the word
 | Collections and readable fields | `src/query/schema.ts` (+ `src/db/projections.ts`, `src/analytics/catalog.ts`) |
 | Answer envelope + markdown | `src/answer/envelope.ts` |
 | Guarded summary | `src/answer/narrate.ts` |
-| Business definitions (segments, metric formulas) | `src/semantic/model.ts` |
+| Business terms as the TMS dashboard defines them (`$term`) | `config/glossary.json` |
+| Field descriptions, known status values | `config/descriptions.json` |
+| Record cards (route "record": a named task / website / person) | `src/semantic/record.ts` |
 | Verified examples (few-shot) | `config/examples.json` |
 
 **Safety.** The model only proposes pipelines. Allowed stages: `$match $group $project $addFields $set $unwind
@@ -50,7 +52,27 @@ is already on screen. A repeated question reuses its validated plan (no model ca
 for 60 s; the static prompt prefix is reused by Ollama's KV cache.
 
 **Teaching it:** add a question and its correct plan (pipelines) to `config/examples.json`. Similar questions then
-follow that pattern; no code changes. New business terms go in `SEGMENTS` in `src/semantic/model.ts`.
+follow that pattern; no code changes. Describe a field the model misreads in `config/descriptions.json`
+(e.g. `tasks.oputputFormat` = "sample / output file format"); list every value the app uses for a field under
+`_knownValues` there, so a status nobody holds today is still a valid filter (answer 0). Editing that file, or
+`src/db/projections.ts`, triggers a schema rescan at the next start; the scan also refreshes itself hourly.
+
+**Business terms** (pending, currently in delay, submitted delayed, reopened, escalated, QA dashboard rounds…) live in
+`config/glossary.json`, copied from the TMS dashboard code (each entry names the file and function it comes from).
+The planner writes `{"$term": "currently in delay"}` as a pipeline stage and the server puts the stored stages in
+its place before validation, so the bot counts exactly like the dashboard card and never re-types the rule. The terms
+named in a question (by name or alias) and the closest by meaning are shown to the planner with each question. When a
+dashboard rule changes, edit the entry (no code change) and the plain-Mongo expectation in `tests/cases`.
+
+Covered from the dashboard code: every Task page card (incl. Currently In Delay, Submitted Delayed, Reopened,
+Escalated, Project Posted), the R&D Tasks page, Not / Partial Feasible, Sales Outcomes, the Performance report
+(per developer: completed, on time, delayed, pending, terminated), the Developer Summary (submitted, delayed,
+iterations, R&D completed), KPI inputs (feasibility / POC / R&D counts), the QA dashboard (rounds per QA person),
+the TL table, the monthly chart, escalations and the task date filter. Not reproduced, by design: KPI **scores**
+(monthly benchmarks, designation tiers, targets) and QA Team Performance **sessions** (parsed from QA history); the
+bot gives the underlying counts and says the score is on that page. The dashboard also scopes what each role sees
+(TL, Manager, department QA); the bot counts everything. `tests/cases/tms-dashboard.json` holds one question per
+rule, written before QA asked them.
 
 - **Index sync at startup:** documents are built from the DB (IDs resolved to names), hashed, and only new/changed ones are embedded. The index is stored in `data/index.json`.
 - **Dynamic model settings:** `config/model.json` is re-read for every question.
@@ -151,8 +173,11 @@ Edit `config/model.json` or use `/set`. Either way it applies to the next questi
 | `baseUrl` | Ollama URL | `http://localhost:11434` |
 | `temperature` | Randomness (analytics planning is capped at 0.1) | `0.2` |
 | `topP`, `topK` | Sampling limits | `0.9`, `40` |
-| `numCtx` | Context window in tokens | `16384` |
-| `numPredict` | Max tokens in the answer (`-1` = unlimited; the planner uses 500, the follow-up rewrite 128) | `512` |
+| `numCtx` | Context window in tokens: prompt **and** reply together (see [Token limits](#token-limits)) | `16384` |
+| `numPredict` | Reply cap for calls without their own cap: RAG answers (`-1` = unlimited) | `512` |
+| `plannerMaxTokens` | Reply cap for the planner's JSON plan. A plan cut off at the cap is retried once with double the cap | `2048` |
+| `summaryMaxTokens` | Reply cap for written summaries (`answerMode: llm`); short summaries use at most 160 | `400` |
+| `maxContinuations` | A text reply cut off by its cap is continued up to this many times (`0` = never) | `2` |
 | `repeatPenalty` | Repetition penalty (not applied to the JSON planner) | `1.05` |
 | `seed` | Fixed seed for repeatable output (`/set seed none` clears it) | unset |
 | `keepAlive` | How long Ollama keeps the model loaded | `24h` |
@@ -199,6 +224,29 @@ launchctl setenv OLLAMA_MAX_LOADED_MODELS 2    # chat + embedding model stay loa
 ```
 
 Keep `numCtx` at 16384: planner prompts (rules + compact schema + examples) are ~4k tokens and RAG context is capped by `maxContextChars`, leaving ample room for output without truncation. Changing `numCtx` reloads the model, so keep it the same everywhere.
+
+### Token limits
+
+Two different numbers:
+
+- **`numCtx`: the context window.** Prompt and reply must fit in it together. Ollama does not reject a prompt that
+  is too long: it silently drops text from the **beginning**, which for the planner is its rules. So every planner
+  prompt is measured first (token estimate learned from Ollama's real counts) and, if prompt + reply cap would pass
+  90% of `numCtx`, the least important parts shrink in this order: examples 5 → 3, business-term definitions 4 → 2,
+  the previous answer → its short form (no earlier questions, shorter queries), examples → 1, schema value lists
+  25 → 8 per field. The rules never shrink. If it still cannot fit, the user gets a clear message naming the setting
+  to change instead of a wrong answer. Each shrink step shows in the chat log's `PERF` line.
+- **Reply caps** (`plannerMaxTokens`, `summaryMaxTokens`, `numPredict`): the most the model may write in one
+  reply. When a reply stops at its cap (Ollama `done_reason: "length"`), it is handled the way hosted APIs handle
+  `max_tokens`: a text reply is **continued** (the partial reply goes back as the model's own message with "continue
+  exactly where it stopped", up to `maxContinuations` times, and the new tokens keep streaming); a JSON plan is
+  **retried once with double the cap** (a half-written JSON cannot be continued reliably under a schema), then
+  asked for a simpler single query. Cut-offs are counted in the `PERF` line ("N reply cut off at the token cap").
+
+Planner prompts are ~4–5k tokens and the longest plan seen was ~630 tokens, so the defaults leave plenty of room.
+Raising `numCtx` costs memory (the KV cache grows with it); `OLLAMA_FLASH_ATTENTION=1` and
+`OLLAMA_KV_CACHE_TYPE=q8_0` above roughly halve that cost. `npx tsx tests/budget.ts` tests all of this without a
+model.
 
 ### Setup and run on the Mac (step by step)
 
@@ -283,7 +331,7 @@ tests/                  live-DB checks, compiler test, end-to-end golden set, qu
 Filters resolve what you say to what is stored, in this order:
 
 1. exact match (ignoring case, spaces and plurals)
-2. **business glossary** in `src/analytics/glossary.ts`, for example "team lead" resolves to `TL`, "completed" to `submitted`, "paused" to `On-Hold`, "tester" to `QA`
+2. stored values seen in the schema scan (and `_knownValues` in `config/descriptions.json`); business terms with a dashboard meaning are `config/glossary.json` terms (see "Business terms" above)
 3. text containment
 4. **embedding similarity** with your embedding model, for wording nobody anticipated, with a confidence threshold. Unclear matches are rejected with a "Did you mean…" hint and the model retries.
 
@@ -329,13 +377,24 @@ built from the previous answer's queries and results, and the summary explains t
 ```powershell
 npx tsx tests/validate.ts    # validator / executor safety (no model)
 npx tsx tests/pipelines.ts   # every example pipeline runs; known ones equal direct Mongo counts (no model)
+npx tsx tests/budget.ts      # token limits: prompt trimming, cut-off continuation, retries (no model, no DB)
 npx tsx tests/verify.ts      # engine and capabilities vs direct Mongo counts
 npx tsx tests/extract.ts     # hints, critic repairs, clarifications, date parsing
-npx tsx tests/golden.ts      # ~40 real questions end to end with the chat model
+npx tsx tests/golden.ts      # real questions end to end with the chat model, incl. every QA case in tests/cases/
+npx tsx tests/golden.ts qa1202          # one QA round (filter matches case ids and question text)
+npx tsx tests/golden.ts qa1202 --dry    # no model: print what each QA case expects, from the live DB
+npx tsx tests/import-qa-sheet.ts sheet.tsv --date 2026-12-05   # QA sheet (tab-separated) -> tests/cases/qa-<date>.json
 npx tsx tests/try.ts "your question" "another one"   # see the plan, result and timing
 npx tsx tests/question-bank.ts                       # 374 generated questions -> spreadsheet for review
 npx tsx tests/promote-examples.ts data/question-bank/bank-<date>.csv   # rows marked PASS become examples
 ```
+
+**QA sheets become tests.** Every QA round is kept in `tests/cases/qa-<date>.json`: the question, what QA expected,
+what the bot said, and an `expect` written as plain Mongo (see `tests/cases.ts`) that golden.ts evaluates live, so the
+case stays right as data changes. Import a pasted sheet with `tests/import-qa-sheet.ts`, write `expect` for each new
+row, and set `status` to `active`. Rows that depend on a dashboard definition nobody has confirmed stay
+`awaiting-definition`: they run and are listed separately, but don't count as passes. `tests/pipelines.ts` also
+checks, without the model, that every QA question naming a task or website gets the expected values on its record card.
 
 Review loop: open the bank CSV, put PASS in "manual verdict" for correct answers (fix the "bot plan (JSON)" cell first if the plan was wrong), run the promote script. The bot learns those patterns immediately.
 
@@ -344,7 +403,7 @@ Every question, its plan, the calls made and the answer are appended to `data/qu
 ## Extending it
 
 - **New field:** add it to the entity in `src/analytics/catalog.ts` (sensitive fields stay out of the catalog and `src/db/projections.ts`).
-- **New business term:** add a segment or metric in `src/semantic/model.ts`.
+- **New business term:** an entry in `config/glossary.json` (term, aliases, collection, meaning, source, stages) plus a verified example in `config/examples.json` and a plain-Mongo case in `tests/cases`. `npx tsx tests/validate.ts` checks that every term validates and runs.
 - **New phrasing the model gets wrong:** add a verified example to `config/examples.json`.
 - **A capability a flat query can't express** (like the reporting chain): add a tool in `src/analytics/tools.ts` and a plan kind in `src/semantic/spec.ts`.
 
@@ -357,6 +416,8 @@ Every question, its plan, the calls made and the answer are appended to `data/qu
 | `MONGO_URI is not set` | Create `.env` as shown above |
 | Mongo timeout | Check you are on the VPN or LAN that can reach the DB host and port 27017 |
 | Answers are slow | Use a smaller model (`llama3.2:3b`), lower `numPredict`, or lower `retrievalTopK` |
+| "does not fit the model's context window" | Raise `numCtx` (e.g. 24576) or lower `plannerMaxTokens` |
+| `PERF` says "reply cut off at the token cap" | Raise `plannerMaxTokens` / `summaryMaxTokens` (or `maxContinuations`) |
 | Count question answered vaguely | Run `/sources on` to see the route. Force tools with `/set routerMode tools` |
 | Answers look stale after DB changes | Run `/reindex`. Counts from tools are always live. |
 | Index seems wrong or corrupt | Delete `data/index.json` and run `npm start` |

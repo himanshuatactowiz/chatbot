@@ -11,6 +11,7 @@
     "reindex": "tsc -p web && tsx src/main.ts --reindex",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit",
     "test": "vitest run",
+    "test:budget": "tsx tests/budget.ts",
     "test:db": "tsx tests/validate.ts && tsx tests/pipelines.ts",
     "test:golden": "tsx tests/golden.ts"
   },

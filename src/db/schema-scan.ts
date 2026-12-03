@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { ObjectId, type Db } from 'mongodb';
@@ -12,6 +13,8 @@ export interface ScannedField {
   unwind?: string;
   ref?: CollectionName;
   distinctValues?: string[];
+  /** Values of distinctValues seen in an earlier scan that no record holds right now. */
+  inactiveValues?: string[];
   distinctCount?: number;
   sampleValues?: string[];
   description?: string;
@@ -27,6 +30,10 @@ export interface ScannedCollection {
 export interface ScannedSchema {
   version: 1;
   scannedAt: string;
+  /** Hash of the allow-list + config/descriptions.json at scan time: a change to either makes the cache stale. */
+  inputsHash?: string;
+  /** Top-level fields present in the DB that the allow-list does not expose (names only), per collection. */
+  notReadable?: Partial<Record<CollectionName, string[]>>;
   collections: Record<CollectionName, ScannedCollection>;
 }
 
@@ -48,7 +55,29 @@ const FALLBACK_LINKS: Partial<Record<CollectionName, Record<string, CollectionNa
 
 interface DescriptionsFile {
   _collections?: Record<string, string>;
-  [collection: string]: Record<string, string> | undefined;
+  /** "collection.path" -> every value the app uses, including ones no record holds right now. */
+  _knownValues?: Record<string, string[]>;
+  [collection: string]: Record<string, string> | Record<string, string[]> | undefined;
+}
+
+/** Changes whenever the allow-list or the field descriptions change. */
+export function schemaInputsHash(): string {
+  const desc = existsSync(DESCRIPTIONS_PATH) ? readFileSync(DESCRIPTIONS_PATH, 'utf8') : '';
+  return createHash('sha256').update(JSON.stringify(PROJECTIONS)).update(desc).digest('hex').slice(0, 16);
+}
+
+/**
+ * Top-level field names in the collection that the allow-list doesn't cover. Only key names come back from the
+ * server ($objectToArray -> k), never values, so sensitive fields are not read.
+ */
+async function uncoveredFields(db: Db, coll: CollectionName): Promise<string[]> {
+  const rows = await db.collection(coll).aggregate([
+    { $sort: { _id: -1 } }, { $limit: SAMPLE_LIMIT },
+    { $project: { k: { $map: { input: { $objectToArray: '$$ROOT' }, in: '$$this.k' } } } },
+    { $unwind: '$k' }, { $group: { _id: '$k' } },
+  ]).toArray();
+  const allowed = Object.keys(PROJECTIONS[coll]).map((p) => p.split('.')[0]);
+  return rows.map((r) => String(r['_id'])).filter((k) => k !== '_id' && k !== '__v' && !allowed.includes(k)).sort();
 }
 
 export function loadDescriptions(): DescriptionsFile {
@@ -145,6 +174,7 @@ function resolveType(types: Set<FieldType>): FieldType {
 
 export async function scanSchema(db: Db, log?: (msg: string) => void): Promise<ScannedSchema> {
   const descriptions = loadDescriptions();
+  const previous = readSchemaFile();
   const collDescs = descriptions._collections ?? {};
 
   // Load _id sets for reference detection (users, tasks, domains)
@@ -165,6 +195,7 @@ export async function scanSchema(db: Db, log?: (msg: string) => void): Promise<S
   };
 
   const collections = {} as Record<CollectionName, ScannedCollection>;
+  const notReadable: Partial<Record<CollectionName, string[]>> = {};
 
   for (const coll of COLLECTIONS) {
     const proj = PROJECTIONS[coll];
@@ -179,7 +210,7 @@ export async function scanSchema(db: Db, log?: (msg: string) => void): Promise<S
     // Ensure every allow-listed top-level or dotted path that appeared in docs is captured;
     // also fetch distinct values for string fields in parallel.
     const fields: Record<string, ScannedField> = {};
-    const fieldDescs = descriptions[coll] ?? {};
+    const fieldDescs = (descriptions[coll] ?? {}) as Record<string, string>;
 
     const entries = [...acc.entries()].sort(([a], [b]) => a.localeCompare(b));
     await Promise.all(
@@ -205,8 +236,16 @@ export async function scanSchema(db: Db, log?: (msg: string) => void): Promise<S
               .filter((v): v is string => typeof v === 'string' && v.trim() !== '')
               .sort((a, b) => a.localeCompare(b));
             field.distinctCount = vals.length;
-            if (vals.length > 0 && vals.length <= ENUM_THRESHOLD) {
-              field.distinctValues = vals;
+            // A value list (status, outcome…) keeps values seen in earlier scans: a status nobody holds today
+            // ("QA Fail" = 0 right now) is still a valid condition whose answer is 0.
+            const seen = [
+              ...(previous?.collections[coll]?.fields[path]?.distinctValues ?? []),
+              ...(descriptions._knownValues?.[`${coll}.${path}`] ?? []),
+            ];
+            const merged = [...new Set([...vals, ...seen])].sort((a, b) => a.localeCompare(b));
+            if (vals.length > 0 && merged.length <= ENUM_THRESHOLD) {
+              field.distinctValues = merged;
+              if (merged.length > vals.length) field.inactiveValues = merged.filter((v) => !vals.includes(v));
             } else if (vals.length > ENUM_THRESHOLD) {
               field.sampleValues = vals.slice(0, 6);
             }
@@ -232,12 +271,16 @@ export async function scanSchema(db: Db, log?: (msg: string) => void): Promise<S
       docCount,
       fields: orderedFields,
     };
-    log?.(`  scanned ${coll}: ${docCount} docs, ${entries.length} fields`);
+    const hidden = await uncoveredFields(db, coll).catch(() => []);
+    if (hidden.length) notReadable[coll] = hidden;
+    log?.(`  scanned ${coll}: ${docCount} docs, ${entries.length} fields${hidden.length ? `; not readable (not in db/projections.ts): ${hidden.join(', ')}` : ''}`);
   }
 
   const schema: ScannedSchema = {
     version: 1,
     scannedAt: new Date().toISOString(),
+    inputsHash: schemaInputsHash(),
+    notReadable,
     collections,
   };
   saveSchema(schema);
@@ -249,11 +292,13 @@ export function saveSchema(schema: ScannedSchema): void {
   writeFileSync(SCHEMA_PATH, JSON.stringify(schema, null, 2), 'utf8');
 }
 
-export function loadSchema(): ScannedSchema | undefined {
+function readSchemaFile(): ScannedSchema | undefined {
   if (!existsSync(SCHEMA_PATH)) return undefined;
-  try {
-    return JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')) as ScannedSchema;
-  } catch {
-    return undefined;
-  }
+  try { return JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')) as ScannedSchema; } catch { return undefined; }
+}
+
+/** The cached scan, unless the allow-list or descriptions changed since (then the caller rescans). */
+export function loadSchema(): ScannedSchema | undefined {
+  const s = readSchemaFile();
+  return s?.inputsHash === schemaInputsHash() ? s : undefined;
 }

@@ -21,6 +21,16 @@ export interface Orphans { domains: ObjectId[]; domainNames: string[]; qa: Objec
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const loose = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+/** How old a schema scan (and its stored value lists) may get before it is refreshed in the background. */
+const SCHEMA_MAX_AGE_MS = 60 * 60_000;
+/** How long the list of orphaned records (deleted task -> its domains and QA records) is reused. */
+const ORPHANS_MAX_AGE_MS = 10 * 60_000;
+/** How long people / project codes / websites / id->name maps are reused before they are read again. */
+const REFS_MAX_AGE_MS = 10 * 60_000;
+
+/** A website (domain record) as people type it: no protocol, no "www.", no trailing slash, lower case. */
+export const siteKey = (s: string): string => s.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '');
+export interface Site { name: string; key: string; task: string }
 
 /** Dice coefficient over character bigrams (0..1) for string similarity without external embeddings. */
 function bigramSimilarity(a: string, b: string): number {
@@ -61,7 +71,14 @@ export class QueryEngine {
   onClear(fn: () => void): void { this.clearListeners.push(fn); }
 
   /** Call after the DB may have changed (e.g. after /reindex). */
+  private refsAt = Date.now();
+  /** Reference lists (people, project codes, websites, names) are rebuilt after REFS_MAX_AGE_MS: tasks and people are added all day. */
+  private expireRefs(): void {
+    if (Date.now() - this.refsAt > REFS_MAX_AGE_MS) this.clearCaches();
+  }
+
   clearCaches(): void {
+    this.refsAt = Date.now();
     this.clearListeners.forEach((fn) => fn());
     this.schemaPromise = undefined;
     this.distinctCache.clear();
@@ -71,6 +88,7 @@ export class QueryEngine {
     this.codeList = undefined;
     this.orphanCache = undefined;
     this.domainNames = undefined;
+    this.siteList = undefined;
   }
 
   /** Returns the scanned database schema (loads cached data/schema.json or scans MongoDB once). */
@@ -81,7 +99,19 @@ export class QueryEngine {
       return scanSchema(this.db);
     })();
     this.schemaPromise.catch(() => { this.schemaPromise = undefined; });
-    return this.schemaPromise;
+    return this.schemaPromise.then((s) => { this.refreshIfOld(s); return s; });
+  }
+
+  private refreshing: Promise<unknown> | undefined;
+  /**
+   * Stored value lists change as people work (new statuses such as "QA Pending" appear). A scan older than
+   * SCHEMA_MAX_AGE_MS is redone in the background; the current question keeps using the old one.
+   */
+  private refreshIfOld(s: ScannedSchema): void {
+    if (this.refreshing || Date.now() - Date.parse(s.scannedAt) < SCHEMA_MAX_AGE_MS) return;
+    this.refreshing = this.refreshSchema()
+      .catch((e: unknown) => console.warn(`schema refresh failed: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => { this.refreshing = undefined; });
   }
 
   /** Rescans MongoDB and updates data/schema.json. Called on re-index. */
@@ -95,15 +125,19 @@ export class QueryEngine {
 
   // ---------- data integrity: records whose parent was deleted ----------
   private orphanCache: Promise<Orphans> | undefined;
+  private orphanAt = 0;
 
   /**
    * Domains whose task no longer exists (or that have no task), and QA records whose domain no longer exists or is
    * such an orphan. The application deletes tasks without deleting their domains, so these records linger in the
    * collections; the app's own screens reach domains through their task and never show them. Every count, list and
-   * breakdown excludes them so numbers match the dashboard. Computed once and cached (cleared on reindex).
+   * breakdown excludes them so numbers match the dashboard. Cached for ORPHANS_MAX_AGE_MS (and cleared on reindex):
+   * records created or tasks deleted while the server runs must not be judged by a list from its start-up.
    */
   orphans(): Promise<Orphans> {
+    if (this.orphanCache && Date.now() - this.orphanAt > ORPHANS_MAX_AGE_MS) this.orphanCache = undefined;
     this.orphanCache ??= (async () => {
+      this.orphanAt = Date.now();
       const taskIds = await this.db.collection('tasks').distinct('_id');
       const domains = await this.db.collection('domains').find({ taskId: { $nin: taskIds } }, { projection: { _id: 1, name: 1 } }).toArray();
       const liveDomainIds = await this.db.collection('domains').distinct('_id', domains.length ? { _id: { $nin: domains.map((d) => d['_id']) } } : {});
@@ -144,6 +178,7 @@ export class QueryEngine {
   // ---------- reference data ----------
   private usersLoading: Promise<{ id: ObjectId; name: string }[]> | undefined;
   async users(): Promise<{ id: ObjectId; name: string }[]> {
+    this.expireRefs();
     if (this.userList) return this.userList;
     this.usersLoading ??= (async () => {
       const rows = await this.db.collection('users').find({}, { projection: { name: 1 } }).toArray();
@@ -162,6 +197,7 @@ export class QueryEngine {
   }
 
   async taskCode(id: unknown): Promise<string> {
+    this.expireRefs();
     if (!this.taskMap) {
       const rows = await this.db.collection('tasks').find({}, { projection: { projectCode: 1 } }).toArray();
       this.taskMap = new Map(rows.map((r) => [(r['_id'] as ObjectId).toHexString(), str(r['projectCode']) ?? 'NO-CODE']));
@@ -171,6 +207,7 @@ export class QueryEngine {
   }
 
   async projectCodes(): Promise<string[]> {
+    this.expireRefs();
     if (!this.codeList) {
       const raw = await this.db.collection('tasks').distinct('projectCode');
       this.codeList = raw.filter((v): v is string => typeof v === 'string' && v.trim() !== '');
@@ -207,6 +244,41 @@ export class QueryEngine {
     return this.domainNames.get(k) ?? k;
   }
 
+  private siteList: Promise<Site[]> | undefined;
+  /** Every domain (website) with its stored name, a comparable key and its task's project code. */
+  sites(): Promise<Site[]> {
+    this.expireRefs();
+    this.siteList ??= (async () => {
+      const [rows, live] = await Promise.all([
+        this.db.collection('domains').find({}, { projection: { name: 1, taskId: 1 } }).toArray(),
+        this.liveClause('domains'),
+      ]);
+      const dead = new Set(((live?.['_id'] as Document | undefined)?.['$nin'] as ObjectId[] | undefined ?? []).map((i) => i.toHexString()));
+      const out: Site[] = [];
+      for (const r of rows) {
+        const name = typeof r['name'] === 'string' ? r['name'] : '';
+        if (!siteKey(name) || dead.has((r['_id'] as ObjectId).toHexString())) continue;
+        out.push({ name, key: siteKey(name), task: await this.taskCode(r['taskId']) });
+      }
+      return out;
+    })();
+    this.siteList.catch(() => { this.siteList = undefined; });
+    return this.siteList;
+  }
+
+  /**
+   * Stored websites for what the user wrote: the longest stored site the text starts with (tolerates text glued to a
+   * URL, "…/sa/en/--give"), else every site under a bare host ("bershka.com"). Empty when nothing matches.
+   */
+  async findSites(text: string): Promise<Site[]> {
+    const key = siteKey(text);
+    if (!key.includes('.')) return [];
+    const known = await this.sites();
+    const prefixOf = known.filter((s) => key === s.key || [`${s.key}/`, `${s.key}-`, `${s.key}?`].some((p) => key.startsWith(p)));
+    const longest = Math.max(0, ...prefixOf.map((s) => s.key.length));
+    return longest ? prefixOf.filter((s) => s.key.length === longest) : known.filter((s) => s.key.startsWith(key));
+  }
+
   async findUsers(name: string): Promise<{ id: ObjectId; name: string }[]> {
     const all = await this.users();
     const q = loose(name);
@@ -234,8 +306,12 @@ export class QueryEngine {
     const key = `${coll}.${path}`;
     let vals = this.distinctCache.get(key);
     if (!vals) {
-      vals = this.db.collection(coll).distinct(path)
-        .then((raw) => raw.filter((v): v is string => typeof v === 'string' && v.trim() !== ''));
+      // Live values plus values of the field's list seen in earlier scans (a status with no records today is valid).
+      vals = Promise.all([this.db.collection(coll).distinct(path), this.getSchema()])
+        .then(([raw, schema]) => [...new Set([
+          ...raw.filter((v): v is string => typeof v === 'string' && v.trim() !== ''),
+          ...(schema.collections[coll]?.fields[path]?.distinctValues ?? []),
+        ])]);
       this.distinctCache.set(key, vals);
       vals.catch(() => this.distinctCache.delete(key));
     }
@@ -253,7 +329,8 @@ export class QueryEngine {
     if (known.includes(raw)) return { value: raw };
 
     const trimmed = raw.trim();
-    const ci = known.find((k) => k.toLowerCase() === trimmed.toLowerCase());
+    // Stored values may carry stray whitespace ("\thttps://…"): compare trimmed on both sides.
+    const ci = known.find((k) => k.trim().toLowerCase() === trimmed.toLowerCase());
     if (ci) return { value: ci, note: `${path} "${raw}" -> "${ci}"` };
 
     if (!isEnum) {

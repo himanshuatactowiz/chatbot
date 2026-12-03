@@ -6,7 +6,11 @@
  *   npx tsx tests/golden.ts              # all cases (needs Ollama; ~10 s per question on CPU)
  *   npx tsx tests/golden.ts overdue qa   # only cases whose question contains one of these words
  *
- * Add every wrong answer you see (data/query-log.jsonl has them) as a new case here.
+ *   npx tsx tests/golden.ts qa1202       # one QA round from tests/cases (filter also matches case ids)
+ *
+ * Add every wrong answer you see (data/query-log.jsonl has them) as a new case here, or as data in
+ * tests/cases/*.json (QA sheets: see tests/cases.ts; import a pasted sheet with tests/import-qa-sheet.ts).
+ * Cases with status "awaiting-definition" run too but are reported separately and are not counted.
  */
 import 'dotenv/config';
 import type { Db } from 'mongodb';
@@ -15,6 +19,7 @@ import { closeDb, connectDb } from '../src/db/client.js';
 import { ask, buildGraph } from '../src/graph/graph.js';
 import { loadIndex } from '../src/index/store.js';
 import { loadConfig } from '../src/config/loader.js';
+import { CaseEvaluator, loadCaseFiles, REFUSAL, type FileCase } from './cases.js';
 import { live } from './live.js';
 
 process.env['NO_QUERY_LOG'] = '1'; // keep test questions out of the real query log
@@ -25,12 +30,16 @@ type Expect =
   | { refuse: true };                            // must ask / say it can't, never state a made-up total
 
 interface Case { q: string; expect: Expect }
+/** A case kept as data in tests/cases/*.json, checked by CaseEvaluator. */
+type DataCase = FileCase & { file: string };
 
 const n = (coll: string, filter: object) => async (db: Db): Promise<number> => db.collection(coll).countDocuments(await live(engine, coll, filter));
-const DEV = { status: { $in: ['Under-Development', 'in-progress'] } };
-const OPEN = { status: { $nin: ['submitted', 'Terminated'] } };
+// TMS dashboard cards (D:/work/ACT-TMS-Dashboard, taskController.getTaskPageStats / utils/response.js), plain Mongo.
+const DEV = { status: 'Under-Development' };
+const OPEN = { status: { $nin: ['submitted', 'Terminated'] } }; // chatbot term "open" (no dashboard card)
 const d = (s: string): Date => new Date(`${s}T00:00:00Z`);
 const now = new Date();
+const CUR_DELAYED = { status: { $in: ['delayed', 'in-progress', 'Under-Development', 'Submitted For QA', 'ReviewPending', 'QA Pass', 'QA Fail', 'QA Doubt', 'QA Running', 'QA Pending', 'QA Reject'] }, $or: [{ status: 'delayed' }, { delayedCount: { $gte: 1 } }, { targetDate: { $lt: now } }] };
 const monthStart = (offset: number): Date => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
 const taskId = async (db: Db, code: string): Promise<unknown> => (await db.collection('tasks').findOne({ projectCode: code }))?.['_id'];
 const userId = async (db: Db, name: string): Promise<unknown> => (await db.collection('users').findOne({ name }))?.['_id'];
@@ -38,7 +47,7 @@ const userId = async (db: Db, name: string): Promise<unknown> => (await db.colle
 const CASES: Case[] = [
   // statuses (the original bug reports)
   { q: 'how many under development tasks are there', expect: { number: async (db) => (await db.collection('domains').distinct('taskId', await live(engine, 'domains', DEV))).length } },
-  // tasks have no status: "tasks under development" = tasks with at least one domain under development
+  // tasks have no status: the answer gives domains AND distinct tasks; the distinct-task number must be there
   { q: 'give me all the tasks who are under development', expect: { number: async (db) => (await db.collection('domains').distinct('taskId', await live(engine, 'domains', DEV))).length } },
   { q: 'now give me all the domains which are under development', expect: { number: n('domains', DEV) } },
   { q: 'How many domains are Terminated?', expect: { number: n('domains', { status: 'Terminated' }) } },
@@ -73,11 +82,11 @@ const CASES: Case[] = [
   // grouping
   { q: 'how many domains per status', expect: { number: n('domains', { status: 'Terminated' }) } },
   { q: 'how many tasks per department', expect: { number: n('tasks', { department: 'R&D' }) } },
-  // overdue / open (business definitions)
-  { q: 'which domains are overdue', expect: { number: n('domains', { ...OPEN, targetDate: { $lt: now, $ne: null } }) } },
-  { q: 'how many domains are running late', expect: { number: n('domains', { ...OPEN, targetDate: { $lt: now, $ne: null } }) } },
+  // overdue = the dashboard's "Currently In Delay"; pending = the dashboard's Pending card (status "pending"); open = chatbot term
+  { q: 'which domains are overdue', expect: { number: n('domains', CUR_DELAYED) } },
+  { q: 'how many domains are running late', expect: { number: n('domains', CUR_DELAYED) } },
   { q: 'how many domains are still open', expect: { number: n('domains', OPEN) } },
-  { q: 'how many domains are pending', expect: { number: n('domains', OPEN) } },
+  { q: 'how many domains are pending', expect: { number: n('domains', { status: 'pending' }) } },
   // QA
   { q: 'how many QA records failed', expect: { number: n('qadatas', { qaOutcome: 'QA Fail' }) } },
   { q: 'show qa pass rate per person', expect: { names: ['QA person', 'Pass rate'] } },
@@ -91,31 +100,64 @@ const CASES: Case[] = [
   { q: 'how many domains are under development in Xyzland', expect: { refuse: true } },
 ];
 
-const REFUSAL = /couldn't|could not|not sure|did you mean|which one|no records|not valid|cannot|can't|isn't|is not a|not find/i;
 const numbersIn = (s: string): number[] => [...s.matchAll(/\d[\d,]*(\.\d+)?/g)].map((m) => Number(m[0].replace(/,/g, '')));
 
-const filter = process.argv.slice(2).map((a) => a.toLowerCase());
-const cases = filter.length ? CASES.filter((c) => filter.some((f) => c.q.toLowerCase().includes(f))) : CASES;
+const argv = process.argv.slice(2);
+/** --dry: no model; print what each tests/cases expectation evaluates to (checks the test data itself). */
+const dry = argv.includes('--dry');
+const filter = argv.filter((a) => !a.startsWith('--')).map((a) => a.toLowerCase());
+const wanted = (text: string): boolean => !filter.length || filter.some((f) => text.toLowerCase().includes(f));
+const fileCases = loadCaseFiles();
+const dataCases: DataCase[] = fileCases.filter((c) => c.status !== 'awaiting-expectation' && c.expect && wanted(`${c.id} ${c.q}`));
+const needExpectation = fileCases.filter((c) => c.status === 'awaiting-expectation' || !c.expect).length;
+const isData = (c: Case | DataCase): c is DataCase => 'file' in c;
+const cases: (Case | DataCase)[] = [...CASES.filter((c) => wanted(c.q)), ...dataCases];
 
 const db = await connectDb();
 const engine = new QueryEngine(db);
 const docs = loadIndex()?.docs ?? [];
 const graph = buildGraph({ db, engine, getDocs: () => docs });
-console.log(`model ${loadConfig().chatModel}, ${cases.length} cases, index ${docs.length} docs\n`);
+const evaluator = new CaseEvaluator(db, engine);
+if (dry) {
+  let broken = 0;
+  for (const c of dataCases) {
+    try {
+      const { detail } = await evaluator.check(c.expect as NonNullable<DataCase['expect']>, '');
+      if (detail.startsWith('test data problem')) broken++;
+      console.log(`${c.id.padEnd(10)} ${c.status === 'active' ? 'active ' : 'await  '} ${c.q}\n           ${detail}${c.qaExpected ? `  [QA expected: ${c.qaExpected}]` : ''}`);
+    } catch (e) {
+      broken++;
+      console.log(`${c.id.padEnd(10)} BROKEN  ${c.q}\n           ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  await closeDb();
+  console.log(`\n${dataCases.length} data cases, ${broken} with broken test data`);
+  process.exit(broken ? 1 : 0);
+}
+console.log(`model ${loadConfig().chatModel}, ${cases.length} cases (${dataCases.length} from tests/cases), index ${docs.length} docs${needExpectation ? `; ${needExpectation} case(s) in tests/cases have no expectation yet` : ''}\n`);
 
 let failed = 0;
 let totalLlmCalls = 0;
 let totalAttempts = 0;
 let measured = 0;
 const failures: string[] = [];
+const awaiting: string[] = [];
 for (const c of cases) {
   const t = Date.now();
   let ok = false;
   let detail = '';
+  // Dashboard definition not known yet: run it and show it, but don't count it.
+  const pending = isData(c) && c.status === 'awaiting-definition';
+  const label = isData(c) ? `${c.id}  ${c.q}` : c.q;
   try {
     const r = await ask(graph, c.q);
     const ans = r.answer;
-    if ('number' in c.expect) {
+    if (isData(c)) {
+      ({ ok, detail } = await evaluator.check(c.expect as NonNullable<DataCase['expect']>, ans));
+      // "Must ask, not guess": the bot asking (clarify route / question) counts whatever words the model chose.
+      if (!ok && c.expect && ('clarify' in c.expect) && (r.clarify || String(r.route) === 'clarify')) { ok = true; detail = 'asked the user'; }
+      if (c.qaExpected) detail += `  [QA expected: ${c.qaExpected}]`;
+    } else if ('number' in c.expect) {
       const want = await c.expect.number(db);
       ok = numbersIn(ans).includes(want);
       detail = `expected ${want}`;
@@ -132,17 +174,21 @@ for (const c of cases) {
     totalAttempts += attempts;
     measured++;
     const calls = r.toolRuns.map((x) => `${x.tool}${x.error ? '(error)' : ''}${x.notes?.length ? `[${x.notes.length} adjusted]` : ''}`).join(' > ') || r.route;
-    console.log(`${ok ? 'PASS' : 'FAIL'}  ${((Date.now() - t) / 1000).toFixed(1).padStart(5)}s  [${llmCalls} llm, ${attempts} att]  ${c.q}  —  ${calls}`);
-    if (!ok) { failures.push(`${c.q}\n    ${detail}\n    calls: ${JSON.stringify(r.toolRuns.map((x) => ({ tool: x.tool, args: x.args, error: x.error, notes: x.notes })))}\n    answer: ${ans.replace(/\s+/g, ' ').slice(0, 300)}`); }
+    const tag = pending ? (ok ? 'AWAIT+' : 'AWAIT-') : ok ? 'PASS' : 'FAIL';
+    console.log(`${tag.padEnd(6)}  ${((Date.now() - t) / 1000).toFixed(1).padStart(5)}s  [${llmCalls} llm, ${attempts} att]  ${label}  —  ${calls}`);
+    if (pending) awaiting.push(`${label}\n    ${ok ? 'matches' : 'differs from'} the tentative definition: ${detail}\n    answer: ${ans.replace(/\s+/g, ' ').slice(0, 200)}`);
+    else if (!ok) failures.push(`${label}\n    ${detail}\n    calls: ${JSON.stringify(r.toolRuns.map((x) => ({ tool: x.tool, args: x.args, error: x.error, notes: x.notes })))}\n    answer: ${ans.replace(/\s+/g, ' ').slice(0, 300)}`);
   } catch (e) {
-    console.log(`FAIL  ${c.q}  —  threw ${e instanceof Error ? e.message : String(e)}`);
-    failures.push(`${c.q}\n    threw ${String(e)}`);
+    console.log(`${pending ? 'AWAIT-' : 'FAIL  '}  ${label}  —  threw ${e instanceof Error ? e.message : String(e)}`);
+    (pending ? awaiting : failures).push(`${label}\n    threw ${String(e)}`);
   }
-  if (!ok) failed++;
+  if (!ok && !pending) failed++;
 }
 await closeDb();
+const counted = cases.length - cases.filter((c) => isData(c) && c.status === 'awaiting-definition').length;
 if (failures.length) console.log('\n---- failures ----\n' + failures.join('\n\n'));
-console.log(`\n${cases.length - failed}/${cases.length} passed`);
+if (awaiting.length) console.log('\n---- awaiting the dashboard definition (not counted) ----\n' + awaiting.join('\n\n'));
+console.log(`\n${counted - failed}/${counted} passed${awaiting.length ? `, ${awaiting.length} awaiting a definition` : ''}`);
 if (measured > 0) {
   console.log(`avg llmCalls: ${(totalLlmCalls / measured).toFixed(2)}, avg attempts: ${(totalAttempts / measured).toFixed(2)}`);
 }

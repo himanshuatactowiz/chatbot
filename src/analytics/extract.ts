@@ -3,6 +3,7 @@
  *   - people names (from users)
  *   - project codes (from tasks)
  *   - exact stored enum values that appear in the question (from the scanned schema)
+ *   - websites (domain records) written as a URL or host name, compared without protocol / www / trailing slash
  *
  * Given to the planner model as hints only — no synonym lists, no phrase rules, no forced retries.
  */
@@ -25,12 +26,25 @@ export interface PersonMention {
   end: number;
 }
 
+/** A website in the question that is a stored domain record (or the start of several, e.g. a bare host name). */
+export interface SiteMention {
+  text: string;
+  /** Stored domain names (trimmed), at most a few. */
+  names: string[];
+  /** Project codes of those domains' tasks. */
+  tasks: string[];
+}
+
 export interface Extracted {
   question: string;
   mentions: Mention[];
   people: PersonMention[];
   codes: string[];
+  sites: SiteMention[];
 }
+
+/** Something shaped like a URL or host name: "https://www.x.com/a/b", "x.co.za". */
+const URLISH = /(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s"'<>]*)?/gi;
 
 const reEscape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -105,6 +119,16 @@ export class Extractor {
     const free = (s: number, e: number): boolean => taken.every(([a, b]) => e <= a || s >= b);
     const take = (s: number, e: number): void => { taken.push([s, e]); };
 
+    // 0. Websites (verified against real domains.name values). A trailing "--give …" glued to a URL is tolerated:
+    //    the longest stored site that the written text starts with wins; a bare host matches all its pages.
+    const sites: SiteMention[] = [];
+    for (const m of q.matchAll(URLISH)) {
+      const hits = await this.engine.findSites(m[0]);
+      if (!hits.length) continue;
+      sites.push({ text: m[0], names: [...new Set(hits.map((h) => h.name.trim()))].slice(0, 5), tasks: [...new Set(hits.map((h) => h.task))].slice(0, 5) });
+      take(m.index, m.index + m[0].length);
+    }
+
     // 1. Project codes (verified against real tasks.projectCode values)
     const realCodes = await this.codesSet();
     const codes: string[] = [];
@@ -156,6 +180,6 @@ export class Extractor {
       }
     }
 
-    return { question: q, mentions, people, codes };
+    return { question: q, mentions, people, codes, sites };
   }
 }

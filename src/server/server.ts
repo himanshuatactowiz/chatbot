@@ -11,6 +11,7 @@ import { Queue, Sessions } from './sessions.js';
 import { ChatLog } from './chatlog.js';
 import type { AskResult } from '../graph/graph.js';
 import type { Envelope } from '../answer/envelope.js';
+import { PromptTooLargeError } from '../llm/budget.js';
 
 /**
  * SHOW_DEBUG=true in .env shows developer details in the web UI: the query used, interpretation and notes, sources,
@@ -36,6 +37,7 @@ export interface ServerDeps {
 
 const ChatBody = z.object({ sessionId: z.string().min(8).max(64), message: z.string().trim().min(1).max(MAX_MESSAGE) });
 const SetBody = z.object({ key: z.string(), value: z.string().max(4000) });
+const ClientError = z.object({ sessionId: z.string().min(8).max(64), message: z.string().max(1000), stack: z.string().max(4000).optional(), question: z.string().max(MAX_MESSAGE).optional() });
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
   let size = 0;
@@ -118,6 +120,16 @@ export function startServer(deps: ServerDeps, host: string, port: number): Promi
       return sendJson(res, 202, { started: true });
     }
     if (method === 'POST' && path === '/api/chat') return chat(req, res);
+    // The browser failed while showing an answer: keep it in that chat's log (the server side of the turn looked fine).
+    if (method === 'POST' && path === '/api/client-error') {
+      const body = ClientError.safeParse(await readJson(req));
+      if (!body.success) throw new HttpError(400, 'Expected { sessionId, message }');
+      const { sessionId, message, stack, question } = body.data;
+      const lines = [`question: ${question ?? '(unknown)'}`, `error: ${message}`, ...(stack ? [`stack:\n${stack}`] : [])];
+      chatLog.note(sessionId, 'BROWSER ERROR', lines.join('\n'));
+      console.error(`browser error in chat ${sessionId.slice(0, 8)}: ${message}`);
+      return sendJson(res, 200, { ok: true });
+    }
 
     throw new HttpError(404, 'Not found');
   }
@@ -185,6 +197,7 @@ function publicEnvelope(e: Envelope): Envelope {
 function friendly(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e);
   if (/ECONNREFUSED|fetch failed/i.test(m)) return 'Cannot reach Ollama. Is it running?';
+  if (e instanceof PromptTooLargeError) return m; // already a plain explanation naming the setting to change
   return m.length > 300 ? m.slice(0, 300) + '…' : m;
 }
 

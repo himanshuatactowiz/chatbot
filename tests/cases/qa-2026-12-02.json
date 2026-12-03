@@ -1,0 +1,184 @@
+{
+  "source": "QA sheet 2026-12-02 (logs/chats/2026-12-02) + related questions from the same chat logs",
+  "cases": [
+    {
+      "id": "qa1202-01", "q": "how many domain are there in between 29 nov 2026 to 2 dec 2026",
+      "qaExpected": "10 domains", "botAnswered": "37 / 46 (filtered on targetDate)", "owner": "qa", "status": "active",
+      "note": "TMS dashboard: the task page date filter is tasks.taskAssignedDate (taskController.getTaskPageDomains step 4). Live: 29-31 domains were in range at QA's time (12:2x on 2 Dec), not 10; the task list shows 10 rows per page, so QA most likely read one page. QA also pasted the previous answer (37) into the question.",
+      "expect": {"countBoth": {"pipeline": [{"$lookup": {"from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "t"}},{"$match": {"t.taskAssignedDate": {"$gte": {"$day": "2026-11-29"}, "$lt": {"$day": "2026-12-03"}}}}]}}
+    },
+    {
+      "id": "qa1202-02", "q": "how many task is currently in delay ?",
+      "qaExpected": "13 (other runs: 10, 16)", "botAnswered": "0 (status: delayed)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'Currently In Delay' card (utils/response.js currentlyDelayedExpr): active status AND (delayed OR delayedCount >= 1 OR target date passed). QA's values changed during the day (live data).",
+      "expect": {"countBoth": {"filter": {"status": {"$in": ["delayed", "in-progress", "Under-Development", "Submitted For QA", "ReviewPending", "QA Pass", "QA Fail", "QA Doubt", "QA Running", "QA Pending", "QA Reject"]}, "$or": [{"status": "delayed"},{"delayedCount": {"$gte": 1}},{"targetDate": {"$lt": {"$now": true}}}]}}}
+    },
+    {
+      "id": "qa1202-03", "q": "give information of OPS-276 task",
+      "qaExpected": "all information about OPS-276", "botAnswered": "No matching records ($task macro on projectCode)", "owner": "bot", "status": "active",
+      "expect": {"all": [{"values": {"collection": "tasks", "filter": {"projectCode": "OPS-276"}, "fields": ["title", "department"]}},{"values": {"collection": "domains", "filter": {"taskId": {"$taskCode": "OPS-276"}}, "fields": ["name"]}}]}
+    },
+    {
+      "id": "qa1202-04", "q": "https://www.bershka.com/sa/en/--give developer name which is work on this platform",
+      "qaExpected": "Ravindrapal Rathore", "botAnswered": "Something went wrong: Invalid array length", "owner": "bot", "status": "active",
+      "note": "Stored domain name has a leading tab: \"\\thttps://www.bershka.com/sa/en/\".",
+      "expect": {"values": {"collection": "domains", "filter": {"name": {"$regex": "bershka\\.com/sa/en", "$options": "i"}}, "fields": ["developers"]}}
+    },
+    {
+      "id": "qa1202-05", "q": "which task is currently in delay ?",
+      "qaExpected": "list of tasks currently in delay", "botAnswered": "No matching records (status: delayed)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'Currently In Delay' card, listed.",
+      "expect": {"values": {"collection": "domains", "filter": {"status": {"$in": ["delayed", "in-progress", "Under-Development", "Submitted For QA", "ReviewPending", "QA Pass", "QA Fail", "QA Doubt", "QA Running", "QA Pending", "QA Reject"]}, "$or": [{"status": "delayed"},{"delayedCount": {"$gte": 1}},{"targetDate": {"$lt": {"$now": true}}}]}, "fields": ["taskId"]}}
+    },
+    {
+      "id": "qa1202-06", "q": "how many total task?",
+      "qaExpected": "QA doubt: what does 928 represent?", "botAnswered": "928 Tasks", "owner": "qa", "status": "active",
+      "note": "928 is correct: every task (project code) in the tasks collection, R&D + Operations.",
+      "expect": {"count": {"collection": "tasks", "filter": {}}}
+    },
+    {
+      "id": "qa1202-07", "q": "how many pending task?",
+      "qaExpected": "0 task", "botAnswered": "87 (tasks.completeDate null)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'Pending' card = status exactly \"pending\" (taskController.getTaskPageStats).",
+      "expect": {"countBoth": {"filter": {"status": "pending"}}}
+    },
+    {
+      "id": "qa1202-08", "q": "how many task which are in-progress?",
+      "qaExpected": "0 task", "botAnswered": "13 (status Under-Development)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'In-Progress' card = status exactly \"in-progress\".",
+      "expect": {"countBoth": {"filter": {"status": "in-progress"}}}
+    },
+    {
+      "id": "qa1202-09", "q": "how many task is delayed?",
+      "qaExpected": "10 task", "botAnswered": "0 (status: delayed)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'Delayed' card = status exactly \"delayed\" (not \"currently in delay\").",
+      "expect": {"countBoth": {"filter": {"status": "delayed"}}}
+    },
+    {
+      "id": "qa1202-10", "q": "how many task in under development?",
+      "qaExpected": "3 task (dashboard showed 7 earlier that day)", "botAnswered": "8 (distinct tasks with an Under-Development domain)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'Under Development' card = status exactly \"Under-Development\". The dashboard moves overdue ones to delayed / in-R&D when the task page loads (weekdays), which is why the count drops during the day.",
+      "expect": {"countBoth": {"filter": {"status": "Under-Development"}}}
+    },
+    {
+      "id": "qa1202-11", "q": "give me count of reopened task",
+      "qaExpected": "0 task", "botAnswered": "31 (tasks.reopenCount > 0, historic)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'Reopened' card (utils/response.js reopenedDomainExpr activeOnly): reopened domain not yet submitted. tasks.reopenCount counts history, not the card.",
+      "expect": {"countBoth": {"pipeline": [{"$lookup": {"from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "t"}},{"$match": {"status": {"$in": ["Reopened", "YetToAssign", "pending", "in-progress", "Under-Development", "delayed"]}, "$or": [{"status": "Reopened"},{"reopenedFrom": {"$ne": null}},{"previousSubmittedInfo.0": {"$exists": true}},{"t.reopenReference.taskId": {"$ne": null}}]}}]}}
+    },
+    {
+      "id": "qa1202-12", "q": "how many task is on-hold ?",
+      "qaExpected": "6 task", "botAnswered": "4 (distinct tasks)", "owner": "definition", "status": "active",
+      "note": "Dashboard counts domain rows (6); the bot counted project codes (4). Agreed rule: show both.",
+      "expect": {"countBoth": {"filter": {"status": "On-Hold"}}}
+    },
+    {
+      "id": "qa1202-13", "q": "give count of QA fail task",
+      "qaExpected": "1 task", "botAnswered": "0 (domains -> qadatas join returned nothing)", "owner": "bot", "status": "active",
+      "expect": {"countBoth": {"filter": {"status": "QA Fail"}}}
+    },
+    {
+      "id": "qa1202-14", "q": "how many task is in QA pending?",
+      "qaExpected": "0 task", "botAnswered": "1 (guessed status ReviewPending)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'QA Pending' card = status exactly \"QA Pending\" (a real status of the app; it had no records in the 1 Dec scan).",
+      "expect": {"countBoth": {"filter": {"status": "QA Pending"}}}
+    },
+    {
+      "id": "qa1202-15", "q": "how many task is QA reject ?",
+      "qaExpected": "0 task", "botAnswered": "1 (status QA Fail)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'QA Reject' card = status exactly \"QA Reject\" (not QA Fail).",
+      "expect": {"countBoth": {"filter": {"status": "QA Reject"}}}
+    },
+    {
+      "id": "qa1202-16", "q": "how many task is in submitted delayed?",
+      "qaExpected": "403 task", "botAnswered": "2,228 (status in [submitted, delayed])", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'Submitted Delayed' card: submitted, has a developer, and (delayedCount >= 1 OR completed after target date).",
+      "expect": {"countBoth": {"filter": {"status": "submitted", "developers.0": {"$exists": true}, "$or": [{"delayedCount": {"$gte": 1}},{"$expr": {"$and": [{"$eq": [{"$type": "$completeDate"}, "date"]},{"$eq": [{"$type": "$targetDate"}, "date"]},{"$gt": ["$completeDate", "$targetDate"]}]}}]}}}
+    },
+    {
+      "id": "qa1202-17", "q": "how many task in which escalations apply",
+      "qaExpected": "0 escalation", "botAnswered": "1 (domains.escalationCount > 0)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard 'Escalated' card (utils/response.js activeEscalationExpr): domain covered by an Open escalation in tasks.escalations. Escalations on domains are legacy and not counted.",
+      "expect": {"countBoth": {"pipeline": [{"$lookup": {"from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "t"}},{"$unwind": "$t"},{"$match": {"$expr": {"$gt": [{"$size": {"$filter": {"input": {"$ifNull": ["$t.escalations",[]]}, "as": "e", "cond": {"$and": [{"$eq": ["$$e.status", "Open"]},{"$in": ["$_id",{"$ifNull": ["$$e.domainIds",[]]}]}]}}}},0]}}}]}}
+    },
+    {
+      "id": "qa1202-18", "q": "what is the platform of RD-655 task?",
+      "qaExpected": "https://www.tiktok.com/my", "botAnswered": "data as a service (typeOfDelivery)", "owner": "bot", "status": "active",
+      "note": "QA's 'platform' means the target website (domain name); the DB field typeOfPlatform says web/app.",
+      "expect": {"values": {"collection": "domains", "filter": {"taskId": {"$taskCode": "RD-655"}}, "fields": ["name"]}}
+    },
+    {
+      "id": "qa1202-19", "q": "what is the region of RD-655 task ?",
+      "qaExpected": "Malaysia", "botAnswered": "R&D (department)", "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "domains", "filter": {"taskId": {"$taskCode": "RD-655"}}, "fields": ["Region"]}}
+    },
+    {
+      "id": "qa1202-20", "q": "what is the sample file format in RD-655 task",
+      "qaExpected": "CSV, EXCEL", "botAnswered": "No matching records", "owner": "bot", "status": "active",
+      "note": "Stored in tasks.oputputFormat (typo in the field name); the field was missing from the allow-list.",
+      "expect": {"values": {"collection": "tasks", "filter": {"projectCode": "RD-655"}, "fields": ["oputputFormat"]}}
+    },
+    {
+      "id": "qa1202-21", "q": "what is the task type of RD-655?",
+      "qaExpected": "Feasibility Check & Sample", "botAnswered": "No matching records", "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "tasks", "filter": {"projectCode": "RD-655"}, "fields": ["taskType"]}}
+    },
+    {
+      "id": "qa1202-22", "q": "sample file format is required or not  in RD-655 task?",
+      "qaExpected": "Sample File Required: Yes", "botAnswered": "No matching records", "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "tasks", "filter": {"projectCode": "RD-655"}, "fields": ["sampleFileRequired"]}}
+    },
+    {
+      "id": "qa1202-23", "q": "what is the required volume of RD-655 task",
+      "qaExpected": "100", "botAnswered": "No matching records", "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "tasks", "filter": {"projectCode": "RD-655"}, "fields": ["requiredValumeOfSampleFile"]}}
+    },
+    {
+      "id": "qa1202-24", "q": "what is the frequency of RD-655 task",
+      "qaExpected": "Once-off", "botAnswered": "No matching records", "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "tasks", "filter": {"projectCode": "RD-655"}, "fields": ["frequency"]}}
+    },
+    {
+      "id": "qa1202-25", "q": "what is industry type of RD-655 task?",
+      "qaExpected": "E-commerce", "botAnswered": "No matching records", "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "tasks", "filter": {"projectCode": "RD-655"}, "fields": ["industryType"]}}
+    },
+    {
+      "id": "qa1202-26", "q": "what is the target date of RD-655 task",
+      "qaExpected": "2 Dec", "botAnswered": "No matching records (used tasks.deliveryEndDate)", "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "domains", "filter": {"taskId": {"$taskCode": "RD-655"}}, "fields": ["targetDate"]}}
+    },
+    {
+      "id": "qa1202-27", "q": "Show QA pass rate per QA person",
+      "qaExpected": "Shivam Soni: 405 total, 402 QA Pass (QA dashboard, Assigned To = Shivam Soni)", "botAnswered": "table per assignedTo (https://snipboard.io/OXAUlI.jpg)", "owner": "bot", "status": "active",
+      "note": "TMS dashboard QA dashboard (qaController.getQAStats with the Assigned To filter): one row per QA round linked to a domain (current or archived), Terminated domains without an outcome left out, earlier rounds of a domain completed without a new round not shown; a current round passes when the domain is QA Pass / submitted / ReviewPending. Live on 3 Dec: 415 / 413; Shivam had ~10 more rounds than when QA looked.",
+      "expect": {"all": [{"names": ["Shivam Soni"]},{"count": {"collection": "qadatas", "pipeline": [{"$match": {"assignedTo": {"$userName": "Shivam Soni"}}},{"$lookup": {"from": "domains", "let": {"rid": "$_id"}, "pipeline": [{"$match": {"$expr": {"$or": [{"$eq": ["$qaData", "$$rid"]},{"$in": ["$$rid",{"$ifNull": ["$qaDataHistory",[]]}]}]}}}], "as": "d"}},{"$unwind": "$d"},{"$match": {"$or": [{"d.qaData": {"$ne": null}},{"d.completeDate": null}]}},{"$match": {"$nor": [{"d.status": "Terminated", "qaOutcome": {"$nin": ["QA Pass", "QA Fail", "QA Doubt", "QA Reject"]}}]}},{"$count": "n"}]}},{"count": {"collection": "qadatas", "pipeline": [{"$match": {"assignedTo": {"$userName": "Shivam Soni"}}},{"$lookup": {"from": "domains", "let": {"rid": "$_id"}, "pipeline": [{"$match": {"$expr": {"$or": [{"$eq": ["$qaData", "$$rid"]},{"$in": ["$$rid",{"$ifNull": ["$qaDataHistory",[]]}]}]}}}], "as": "d"}},{"$unwind": "$d"},{"$match": {"$or": [{"d.qaData": {"$ne": null}},{"d.completeDate": null}]}},{"$match": {"$nor": [{"d.status": "Terminated", "qaOutcome": {"$nin": ["QA Pass", "QA Fail", "QA Doubt", "QA Reject"]}}]}},{"$match": {"$expr": {"$or": [{"$and": [{"$eq": ["$d.qaData", "$_id"]},{"$in": ["$d.status",["QA Pass", "submitted", "ReviewPending"]]}]},{"$and": [{"$eq": ["$d.qaData", "$_id"]},{"$not": [{"$in": ["$d.status",["QA Pass", "submitted", "ReviewPending"]]}]},{"$eq": ["$qaOutcome", "QA Pass"]}]},{"$and": [{"$ne": ["$d.qaData", "$_id"]},{"$or": [{"$eq": ["$qaOutcome", "QA Pass"]},{"$and": [{"$eq": [{"$ifNull": ["$qaOutcome",null]},null]},{"$gt": [{"$size": {"$ifNull": ["$assignedTo",[]]}},0]}]}]}]}]}}},{"$count": "n"}]}}]}
+    },
+    {
+      "id": "qa1202-28", "q": "which TL is in RD-655 task?",
+      "owner": "bot", "status": "active",
+      "note": "From the chat log, worked with a plain projectCode match; guards against regressions.",
+      "expect": {"values": {"collection": "tasks", "filter": {"projectCode": "RD-655"}, "fields": ["assignedToTL"]}}
+    },
+    {
+      "id": "qa1202-29", "q": "who is the developer in RD-655 task",
+      "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "domains", "filter": {"taskId": {"$taskCode": "RD-655"}}, "fields": ["developers"]}}
+    },
+    {
+      "id": "qa1202-30", "q": "which developer are in OPS-275 task?",
+      "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "domains", "filter": {"taskId": {"$taskCode": "OPS-275"}}, "fields": ["developers"]}}
+    },
+    {
+      "id": "qa1202-31", "q": "what is the status of RD-653?",
+      "botAnswered": "No matching records", "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "domains", "filter": {"taskId": {"$taskCode": "RD-653"}}, "fields": ["status"]}}
+    },
+    {
+      "id": "qa1202-32", "q": "what is the type of platform in RD-655",
+      "owner": "bot", "status": "active",
+      "expect": {"values": {"collection": "domains", "filter": {"taskId": {"$taskCode": "RD-655"}}, "fields": ["typeOfPlatform"]}}
+    }
+  ]
+}

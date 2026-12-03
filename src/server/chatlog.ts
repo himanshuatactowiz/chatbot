@@ -54,6 +54,16 @@ export class ChatLog {
     this.turns.delete(chatId);
   }
 
+  /** A free-form entry in the chat's file, e.g. an error the browser hit while showing an answer. */
+  note(chatId: string, title: string, body: string, source = 'web'): void {
+    if (!chatLogEnabled()) return;
+    try {
+      appendFileSync(this.fileFor(chatId, source), `\n[${title}] ${stamp()}\n${indent(body)}\n${'-'.repeat(78)}\n`, 'utf8');
+    } catch (e) {
+      console.error('chat log write failed:', e instanceof Error ? e.message : e);
+    }
+  }
+
   write(chatId: string, t: TurnLog, source = 'web'): void {
     if (!chatLogEnabled()) return;
     try {
