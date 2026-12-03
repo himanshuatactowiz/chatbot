@@ -31,10 +31,13 @@ const out = `logs/golden/${new Date().toISOString().replace(/[:.]/g, '-').slice(
 const say = (s: string): void => { console.log(s); appendFileSync(out, `${s}\n`, 'utf8'); };
 say(`model ${loadConfig().chatModel}, ${cases.length} cases`);
 
-let pass = 0;
+const tuned = { pass: 0, total: 0 };
+const heldout = { pass: 0, total: 0 };
 let seconds = 0;
 const failed: string[] = [];
 for (const c of cases) {
+  const bucket = c.file === 'heldout.json' ? heldout : tuned;
+  bucket.total++;
   let text: string;
   let form = '';
   try {
@@ -46,10 +49,14 @@ for (const c of cases) {
     text = `ERROR ${e instanceof Error ? e.message : String(e)}`;
   }
   const v = await evaluator.check(c.expect as NonNullable<typeof c.expect>, text);
-  if (v.ok) pass++; else failed.push(c.id);
+  if (v.ok) bucket.pass++; else failed.push(c.id);
   say(`${v.ok ? 'PASS' : 'FAIL'}  ${c.id.padEnd(12)} ${c.q.slice(0, 70)}${v.ok ? '' : `\n      ${v.detail}\n      form: ${form}\n      answer: ${text.replace(/\n+/g, ' ⏎ ').slice(0, 300)}`}`);
 }
 await closeDb();
-say(`\n${pass}/${cases.length} passed (${Math.round((pass / Math.max(cases.length, 1)) * 100)}%), ${(seconds / Math.max(cases.length, 1)).toFixed(1)}s per question${failed.length ? `\nfailed: ${failed.join(', ')}` : ''}`);
+const pct = (n: number, d: number): string => `${Math.round((n / Math.max(d, 1)) * 100)}%`;
+const totalPass = tuned.pass + heldout.pass;
+if (tuned.total) say(`\n[tuned]   ${tuned.pass}/${tuned.total} passed (${pct(tuned.pass, tuned.total)})`);
+if (heldout.total) say(`[heldout] ${heldout.pass}/${heldout.total} passed (${pct(heldout.pass, heldout.total)})`);
+say(`total: ${totalPass}/${cases.length} passed (${pct(totalPass, cases.length)}), ${(seconds / Math.max(cases.length, 1)).toFixed(1)}s per question${failed.length ? `\nfailed: ${failed.join(', ')}` : ''}`);
 say(`report: ${out}`);
 process.exit(failed.length ? 1 : 0);

@@ -1,0 +1,1702 @@
+{
+  "source": "Frozen held-out paraphrase set (60 cases: new wording, Hinglish, typos, indirect phrasing) written before changing any code",
+  "cases": [
+    {
+      "id": "ho-01",
+      "q": "kitne domains abhi under devlopment me hain?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "Under-Development"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "under_development"
+      }
+    },
+    {
+      "id": "ho-02",
+      "q": "show me every website currently paused or on hold",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "On-Hold"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "on_hold",
+        "show": "list"
+      }
+    },
+    {
+      "id": "ho-03",
+      "q": "total number of sites that got terminatd",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "Terminated"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "terminated"
+      }
+    },
+    {
+      "id": "ho-04",
+      "q": "kitne tasks abhi bhi pending pade hain",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "countBoth": {
+          "filter": {
+            "status": "pending"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "pending"
+      }
+    },
+    {
+      "id": "ho-05",
+      "q": "how many sites are actively being worked on right now (in progress)?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "in-progress"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "in_progress"
+      }
+    },
+    {
+      "id": "ho-06",
+      "q": "count of websites waiting for someone to review them",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "ReviewPending"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "review_pending"
+      }
+    },
+    {
+      "id": "ho-07",
+      "q": "how many domains haven't been assigned to anyone yet?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "YetToAssign"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "yet_to_assign"
+      }
+    },
+    {
+      "id": "ho-08",
+      "q": "kitne domains R&D status me hain abhi",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "in-R&D"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "in_rnd"
+      }
+    },
+    {
+      "id": "ho-09",
+      "q": "number of websites already delivred to the client",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "submitted"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted"
+      }
+    },
+    {
+      "id": "ho-10",
+      "q": "how many websites cleared QA?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "QA Pass"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_pass"
+      }
+    },
+    {
+      "id": "ho-11",
+      "q": "kitne domains QA me fail hue hain",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "QA Fail"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_fail"
+      }
+    },
+    {
+      "id": "ho-12",
+      "q": "count domains stuck in QA doubt",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "QA Doubt"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_doubt"
+      }
+    },
+    {
+      "id": "ho-13",
+      "q": "how many sites have QA currently running on them",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "QA Running"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_running"
+      }
+    },
+    {
+      "id": "ho-14",
+      "q": "total websites awaiting QA check",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "QA Pending"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_pending"
+      }
+    },
+    {
+      "id": "ho-15",
+      "q": "how many domains got rejected by QA",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "QA Reject"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_reject"
+      }
+    },
+    {
+      "id": "ho-16",
+      "q": "kitne domains abhi reopend status me hain?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "Reopened"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "reopened"
+      }
+    },
+    {
+      "id": "ho-17",
+      "q": "how many websites were re-opened at any point in time?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "countBoth": {
+          "pipeline": [
+            {
+              "$lookup": {
+                "from": "tasks",
+                "localField": "taskId",
+                "foreignField": "_id",
+                "as": "t"
+              }
+            },
+            {
+              "$match": {
+                "$or": [
+                  {
+                    "status": "Reopened"
+                  },
+                  {
+                    "reopenedFrom": {
+                      "$ne": null
+                    }
+                  },
+                  {
+                    "previousSubmittedInfo.0": {
+                      "$exists": true
+                    }
+                  },
+                  {
+                    "t.reopenReference.taskId": {
+                      "$ne": null
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "ever_reopened"
+      }
+    },
+    {
+      "id": "ho-18",
+      "q": "list all websites that are past their deadline right now",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": {
+              "$in": [
+                "delayed",
+                "in-progress",
+                "Under-Development",
+                "Submitted For QA",
+                "ReviewPending",
+                "QA Pass",
+                "QA Fail",
+                "QA Doubt",
+                "QA Running",
+                "QA Pending",
+                "QA Reject"
+              ]
+            },
+            "$or": [
+              {
+                "status": "delayed"
+              },
+              {
+                "delayedCount": {
+                  "$gte": 1
+                }
+              },
+              {
+                "targetDate": {
+                  "$lt": {
+                    "$now": true
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "currently_delayed",
+        "show": "list"
+      }
+    },
+    {
+      "id": "ho-19",
+      "q": "kitne domains late submit hue the",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "countBoth": {
+          "filter": {
+            "status": "submitted",
+            "developers.0": {
+              "$exists": true
+            },
+            "$or": [
+              {
+                "delayedCount": {
+                  "$gte": 1
+                }
+              },
+              {
+                "$expr": {
+                  "$and": [
+                    {
+                      "$eq": [
+                        {
+                          "$type": "$completeDate"
+                        },
+                        "date"
+                      ]
+                    },
+                    {
+                      "$eq": [
+                        {
+                          "$type": "$targetDate"
+                        },
+                        "date"
+                      ]
+                    },
+                    {
+                      "$gt": [
+                        "$completeDate",
+                        "$targetDate"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted_delayed"
+      }
+    },
+    {
+      "id": "ho-20",
+      "q": "how many websites were delivered within their deadline?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "submitted",
+            "isDelayed": false
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted_on_time"
+      }
+    },
+    {
+      "id": "ho-21",
+      "q": "how many domains finished after the target date?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "completeDate": {
+              "$ne": null
+            },
+            "targetDate": {
+              "$ne": null
+            },
+            "$expr": {
+              "$gt": [
+                "$completeDate",
+                "$targetDate"
+              ]
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "completed_after_target"
+      }
+    },
+    {
+      "id": "ho-22",
+      "q": "how many websites are fisible?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "countBoth": {
+          "filter": {
+            "status": "submitted",
+            "submission.feasible": {
+              "$in": [
+                true,
+                "true"
+              ]
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "feasible"
+      }
+    },
+    {
+      "id": "ho-23",
+      "q": "kitne domains feasible nahi hain",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "submitted",
+            "submission.feasible": {
+              "$nin": [
+                true,
+                "true"
+              ]
+            },
+            "submission.partialFeasible": {
+              "$nin": [
+                true,
+                "true"
+              ]
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "not_feasible"
+      }
+    },
+    {
+      "id": "ho-24",
+      "q": "count of websites that are only partially feasible",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "submitted",
+            "submission.feasible": {
+              "$nin": [
+                true,
+                "true"
+              ]
+            },
+            "submission.partialFeasible": {
+              "$in": [
+                true,
+                "true"
+              ]
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "partially_feasible"
+      }
+    },
+    {
+      "id": "ho-25",
+      "q": "how many feasible sites are still awaiting a sales outcome?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "submitted",
+            "submission.feasible": {
+              "$in": [
+                true,
+                "true"
+              ]
+            },
+            "salesOutcome": null
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "no_sales_outcome"
+      }
+    },
+    {
+      "id": "ho-26",
+      "q": "how many deals did we not win?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "submitted",
+            "submission.feasible": {
+              "$in": [
+                true,
+                "true"
+              ]
+            },
+            "salesOutcome": "Lost"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "feasible",
+        "filters": [
+          {
+            "field": "salesOutcome",
+            "value": "Lost"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-27",
+      "q": "kitne domains client ke saath discussion me hain",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "status": "submitted",
+            "submission.feasible": {
+              "$in": [
+                true,
+                "true"
+              ]
+            },
+            "salesOutcome": "In discussion"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "feasible",
+        "filters": [
+          {
+            "field": "salesOutcome",
+            "value": "In discussion"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-28",
+      "q": "how many projects went to posted?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "countBoth": {
+          "filter": {
+            "status": "submitted",
+            "submission.feasible": {
+              "$in": [
+                true,
+                "true"
+              ]
+            },
+            "postedToClient": true
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "project_posted"
+      }
+    },
+    {
+      "id": "ho-29",
+      "q": "kitne domains R&D tasks page pe dikh rahe hain",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "countBoth": {
+          "pipeline": [
+            {
+              "$lookup": {
+                "from": "tasks",
+                "localField": "taskId",
+                "foreignField": "_id",
+                "as": "t"
+              }
+            },
+            {
+              "$match": {
+                "$or": [
+                  {
+                    "t.taskType": "R&D"
+                  },
+                  {
+                    "status": "in-R&D"
+                  },
+                  {
+                    "inRDCount": {
+                      "$gt": 0
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "rnd_page"
+      }
+    },
+    {
+      "id": "ho-30",
+      "q": "how many tasks have been finished in total?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "completeDate": {
+              "$ne": null
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks_completed"
+      }
+    },
+    {
+      "id": "ho-31",
+      "q": "kitne tasks abhi complete nahi hue hain",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "completeDate": null
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks_not_completed"
+      }
+    },
+    {
+      "id": "ho-32",
+      "q": "how many unresolved escaltions do we have right now?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "pipeline": [
+            {
+              "$unwind": "$escalations"
+            },
+            {
+              "$match": {
+                "escalations.status": {
+                  "$ne": "Resolved"
+                }
+              }
+            },
+            {
+              "$count": "n"
+            }
+          ]
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "open_escalations"
+      }
+    },
+    {
+      "id": "ho-33",
+      "q": "how many escalations have already been resolved?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "pipeline": [
+            {
+              "$unwind": "$escalations"
+            },
+            {
+              "$match": {
+                "escalations.status": "Resolved"
+              }
+            },
+            {
+              "$count": "n"
+            }
+          ]
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "resolved_escalations"
+      }
+    },
+    {
+      "id": "ho-34",
+      "q": "how many tasks belong to the R&D department?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "department": "R&D"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "filters": [
+          {
+            "field": "department",
+            "value": "R&D"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-35",
+      "q": "kitne projects Operations department ke hain",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "department": "Operations"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "filters": [
+          {
+            "field": "department",
+            "value": "Operations"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-36",
+      "q": "count of POC projects",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "taskType": "POC"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "filters": [
+          {
+            "field": "taskType",
+            "value": "POC"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-37",
+      "q": "how many tasks are of type Dashboard?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "taskType": "Dashboard"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "filters": [
+          {
+            "field": "taskType",
+            "value": "Dashboard"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-38",
+      "q": "how many E-Commerce tasks exist?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "industryType": "E-Commerce"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "filters": [
+          {
+            "field": "industry",
+            "value": "E-Commerce"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-39",
+      "q": "how many people lead a team?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "users",
+          "filter": {
+            "role": "TL"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "people",
+        "filters": [
+          {
+            "field": "role",
+            "value": "TL"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-40",
+      "q": "kitne active developers hain company me?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "users",
+          "filter": {
+            "role": "Developer",
+            "isActive": true
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "people",
+        "filters": [
+          {
+            "field": "role",
+            "value": "Developer"
+          },
+          {
+            "field": "active",
+            "value": "yes"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-41",
+      "q": "list everyone whose manager is Krushil Gajjar",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "values": {
+          "collection": "users",
+          "filter": {
+            "reportingTo": {
+              "$userName": "Krushil Gajjar"
+            }
+          },
+          "fields": [
+            "name"
+          ]
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "people",
+        "filters": [
+          {
+            "field": "reportsTo",
+            "value": "Krushil Gajjar"
+          }
+        ],
+        "show": "list"
+      }
+    },
+    {
+      "id": "ho-42",
+      "q": "Ajay Chauhan ke paas kitne domains hain?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "developers": {
+              "$userName": "Ajay Chauhan"
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "filters": [
+          {
+            "field": "developer",
+            "value": "Ajay Chauhan"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-43",
+      "q": "how many websites did Ajay Chauhan deliver on time?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "developers": {
+              "$userName": "Ajay Chauhan"
+            },
+            "status": "submitted",
+            "isDelayed": false
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted_on_time",
+        "filters": [
+          {
+            "field": "developer",
+            "value": "Ajay Chauhan"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-44",
+      "q": "how many domains did Ajay Chauhan submit past the deadline?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "developers": {
+              "$userName": "Ajay Chauhan"
+            },
+            "status": "submitted",
+            "$or": [
+              {
+                "delayedCount": {
+                  "$gt": 0
+                }
+              },
+              {
+                "$expr": {
+                  "$and": [
+                    {
+                      "$ne": [
+                        "$targetDate",
+                        null
+                      ]
+                    },
+                    {
+                      "$ne": [
+                        "$completeDate",
+                        null
+                      ]
+                    },
+                    {
+                      "$gt": [
+                        "$completeDate",
+                        "$targetDate"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "submitted_delayed",
+        "filters": [
+          {
+            "field": "developer",
+            "value": "Ajay Chauhan"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-45",
+      "q": "kitne domains TL Vaibhav Kot ke under hain?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "pipeline": [
+            {
+              "$lookup": {
+                "from": "tasks",
+                "localField": "taskId",
+                "foreignField": "_id",
+                "as": "t"
+              }
+            },
+            {
+              "$match": {
+                "t.assignedToTL": {
+                  "$userName": "Vaibhav Kot"
+                }
+              }
+            },
+            {
+              "$count": "n"
+            }
+          ]
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "filters": [
+          {
+            "field": "tl",
+            "value": "Vaibhav Kot"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-46",
+      "q": "how many QA rounds were cleared by Khushbu Kumari?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "qadatas",
+          "pipeline": [
+            {
+              "$match": {
+                "assignedTo": {
+                  "$userName": "Khushbu Kumari"
+                }
+              }
+            },
+            {
+              "$lookup": {
+                "from": "domains",
+                "let": {
+                  "rid": "$_id"
+                },
+                "pipeline": [
+                  {
+                    "$match": {
+                      "$expr": {
+                        "$or": [
+                          {
+                            "$eq": [
+                              "$qaData",
+                              "$$rid"
+                            ]
+                          },
+                          {
+                            "$in": [
+                              "$$rid",
+                              {
+                                "$ifNull": [
+                                  "$qaDataHistory",
+                                  []
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ],
+                "as": "d"
+              }
+            },
+            {
+              "$unwind": "$d"
+            },
+            {
+              "$match": {
+                "$or": [
+                  {
+                    "d.qaData": {
+                      "$ne": null
+                    }
+                  },
+                  {
+                    "d.completeDate": null
+                  }
+                ]
+              }
+            },
+            {
+              "$match": {
+                "$nor": [
+                  {
+                    "d.status": "Terminated",
+                    "qaOutcome": {
+                      "$nin": [
+                        "QA Pass",
+                        "QA Fail",
+                        "QA Doubt",
+                        "QA Reject"
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "$match": {
+                "$expr": {
+                  "$or": [
+                    {
+                      "$and": [
+                        {
+                          "$eq": [
+                            "$d.qaData",
+                            "$_id"
+                          ]
+                        },
+                        {
+                          "$in": [
+                            "$d.status",
+                            [
+                              "QA Pass",
+                              "submitted",
+                              "ReviewPending"
+                            ]
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "$and": [
+                        {
+                          "$eq": [
+                            "$d.qaData",
+                            "$_id"
+                          ]
+                        },
+                        {
+                          "$not": [
+                            {
+                              "$in": [
+                                "$d.status",
+                                [
+                                  "QA Pass",
+                                  "submitted",
+                                  "ReviewPending"
+                                ]
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "$eq": [
+                            "$qaOutcome",
+                            "QA Pass"
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "$and": [
+                        {
+                          "$ne": [
+                            "$d.qaData",
+                            "$_id"
+                          ]
+                        },
+                        {
+                          "$or": [
+                            {
+                              "$eq": [
+                                "$qaOutcome",
+                                "QA Pass"
+                              ]
+                            },
+                            {
+                              "$and": [
+                                {
+                                  "$eq": [
+                                    {
+                                      "$ifNull": [
+                                        "$qaOutcome",
+                                        null
+                                      ]
+                                    },
+                                    null
+                                  ]
+                                },
+                                {
+                                  "$gt": [
+                                    {
+                                      "$size": {
+                                        "$ifNull": [
+                                          "$assignedTo",
+                                          []
+                                        ]
+                                      }
+                                    },
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "$count": "n"
+            }
+          ]
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_rounds",
+        "filters": [
+          {
+            "field": "qaPerson",
+            "value": "Khushbu Kumari"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-47",
+      "q": "breakdown of QA pass percentage by QA reviewer",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "names": [
+          "Khushbu Kumari"
+        ]
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "qa_rounds",
+        "groupBy": "qaPerson"
+      }
+    },
+    {
+      "id": "ho-48",
+      "q": "give me the domain count broken down by status",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "names": [
+          "submitted",
+          "Terminated"
+        ]
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "groupBy": "status"
+      }
+    },
+    {
+      "id": "ho-49",
+      "q": "department ke hisab se kitne tasks hain?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "names": [
+          "R&D",
+          "Operations"
+        ]
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "groupBy": "department"
+      }
+    },
+    {
+      "id": "ho-50",
+      "q": "kaunse developer ke paas sabse zyada domains hain?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "names": [
+          "Developer"
+        ]
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "groupBy": "developer",
+        "limit": 1
+      }
+    },
+    {
+      "id": "ho-51",
+      "q": "how many websites belong to mobile app?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "typeOfPlatform": "app"
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "filters": [
+          {
+            "field": "platform",
+            "value": "app"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-52",
+      "q": "how many sites are inside OPS-275?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "taskId": {
+              "$taskCode": "OPS-275"
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "filters": [
+          {
+            "field": "project",
+            "value": "OPS-275"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-53",
+      "q": "show every website under RD-652",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "domains",
+          "filter": {
+            "taskId": {
+              "$taskCode": "RD-652"
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "filters": [
+          {
+            "field": "project",
+            "value": "RD-652"
+          }
+        ],
+        "show": "list"
+      }
+    },
+    {
+      "id": "ho-54",
+      "q": "how many tasks were added in October 2026?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "createdAt": {
+              "$gte": {
+                "$day": "2026-10-01"
+              },
+              "$lt": {
+                "$day": "2026-11-01"
+              }
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "period": "2026-10",
+        "dateField": "created"
+      }
+    },
+    {
+      "id": "ho-55",
+      "q": "how many tasks got assigned from 1 nov 2026 to 15 nov 2026?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "count": {
+          "collection": "tasks",
+          "filter": {
+            "taskAssignedDate": {
+              "$gte": {
+                "$day": "2026-11-01"
+              },
+              "$lt": {
+                "$day": "2026-11-16"
+              }
+            }
+          }
+        }
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "tasks",
+        "from": "2026-11-01",
+        "to": "2026-11-15"
+      }
+    },
+    {
+      "id": "ho-56",
+      "q": "RD-655 ka target date aur industry batao",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "values": {
+          "collection": "tasks",
+          "filter": {
+            "projectCode": "RD-655"
+          },
+          "fields": [
+            "targetDate",
+            "industryType"
+          ]
+        }
+      },
+      "form": {
+        "intent": "record",
+        "records": [
+          {
+            "kind": "task",
+            "key": "RD-655"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-57",
+      "q": "tell me about OPS-276",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "values": {
+          "collection": "tasks",
+          "filter": {
+            "projectCode": "OPS-276"
+          },
+          "fields": [
+            "title",
+            "department"
+          ]
+        }
+      },
+      "form": {
+        "intent": "record",
+        "records": [
+          {
+            "kind": "task",
+            "key": "OPS-276"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-58",
+      "q": "is https://www.amazon.in/ feasible?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "values": {
+          "collection": "domains",
+          "filter": {
+            "name": "https://www.amazon.in/"
+          },
+          "fields": [
+            "submission.feasible"
+          ]
+        }
+      },
+      "form": {
+        "intent": "record",
+        "records": [
+          {
+            "kind": "domain",
+            "key": "https://www.amazon.in/"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-59",
+      "q": "Ajay ke paas kitne domains hain?",
+      "owner": "bot",
+      "status": "active",
+      "note": "Two people are called Ajay: must ask which one",
+      "expect": {
+        "names": [
+          "Ajay Chauhan"
+        ]
+      },
+      "form": {
+        "intent": "metric",
+        "metric": "total",
+        "filters": [
+          {
+            "field": "developer",
+            "value": "Ajay"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ho-60",
+      "q": "who won the cricket match yesterday?",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "refuse": true
+      },
+      "form": {
+        "intent": "unsupported"
+      }
+    }
+  ]
+}

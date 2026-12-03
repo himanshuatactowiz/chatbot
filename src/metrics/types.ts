@@ -19,6 +19,8 @@ export interface Dimension {
   array?: boolean;
   /** For enum dimensions with a short fixed list: shown to the model and used to resolve the user's words. */
   values?: readonly string[];
+  /** Domain words / phrases per enum value, used by hints to recognise values in the question. */
+  synonyms?: Record<string, readonly string[]>;
   /** Words for the prompt, e.g. "TL", "team lead". */
   hint?: string;
 }

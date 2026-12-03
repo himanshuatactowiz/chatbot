@@ -46,8 +46,9 @@ qa_rounds, qa_records: ${dimsText('qadatas')}
 ${extraDimsText()}
 
 RULES
+- Evidence quotes: for every value you fill, quote the exact words from the question that justify it — metricQuote for metric, quote inside each filter and record, groupByQuote for groupBy, periodQuote for period / from / to. If you cannot quote words from the question for a field, leave that field out.
 - metric: the metric whose label or alias matches the question's words. A status word picks its own metric ("on hold" -> on_hold, "QA pass" -> qa_pass), also when other filters are added (on_hold + a developer filter). "per status" / "status wise" -> total grouped by status.
-- filters: only what the question says. Copy names, codes and values as written. Never add a person or project the question does not name.
+- filters: only what the question says. Copy names, codes and values as written. Never add a person or project the question does not name. If "Recognised in the question" lists a code, website, person, date or enum value, use it in filters or records.
 - groupBy: "per X", "X wise", "by X", "for each X", "which X has the most" -> groupBy X; "top N" -> limit N.
 - show: "list", "which", "show me the …" -> list; otherwise count.
 - period: one token (${PERIOD_HELP}), or from/to as YYYY-MM-DD (inclusive) for "between A and B". dateField only when the question names the date: completed, target (due), assigned, created, developerAssigned, taskAssigned; else leave it empty.
@@ -55,15 +56,15 @@ RULES
 - A follow-up ("and for Ajay?", "what about last month", "list them") keeps the previous form and changes only what the new question changes.
 
 EXAMPLES (fields not shown are left out)
-how many websites are on hold for Rahul Shah -> {"intent":"metric","metric":"on_hold","filters":[{"field":"developer","value":"Rahul Shah"}]}
-open domains of TL Neha Rao per status -> {"intent":"metric","metric":"open","filters":[{"field":"tl","value":"Neha Rao"}],"groupBy":"status"}
-how many projects were created in March 2026 -> {"intent":"metric","metric":"tasks","period":"2026-03","dateField":"created"}
-how many domains are due between 1 jan 2026 and 10 jan 2026 -> {"intent":"metric","metric":"open","from":"2026-01-01","to":"2026-01-10","dateField":"target"}
-how many developers are there -> {"intent":"metric","metric":"people","filters":[{"field":"role","value":"Developer"}]}
-who reports to Neha Rao -> {"intent":"metric","metric":"people","filters":[{"field":"reportsTo","value":"Neha Rao"}],"show":"list"}
-how many projects are in discussion with the client -> {"intent":"metric","metric":"feasible","filters":[{"field":"salesOutcome","value":"In discussion"}]}
-what is the target date of OPS-101 -> {"intent":"record","records":[{"kind":"task","key":"OPS-101"}]}
-is https://www.example.com/ feasible -> {"intent":"record","records":[{"kind":"domain","key":"https://www.example.com/"}]}
+how many websites are on hold for Rahul Shah -> {"intent":"metric","metric":"on_hold","metricQuote":"on hold","filters":[{"field":"developer","value":"Rahul Shah","quote":"Rahul Shah"}]}
+open domains of TL Neha Rao per status -> {"intent":"metric","metric":"open","metricQuote":"open domains","filters":[{"field":"tl","value":"Neha Rao","quote":"TL Neha Rao"}],"groupBy":"status","groupByQuote":"per status"}
+how many projects were created in March 2026 -> {"intent":"metric","metric":"tasks","metricQuote":"projects","period":"2026-03","periodQuote":"in March 2026","dateField":"created"}
+how many domains are due between 1 jan 2026 and 10 jan 2026 -> {"intent":"metric","metric":"open","metricQuote":"domains","from":"2026-01-01","to":"2026-01-10","periodQuote":"between 1 jan 2026 and 10 jan 2026","dateField":"target"}
+how many developers are there -> {"intent":"metric","metric":"people","metricQuote":"developers","filters":[{"field":"role","value":"Developer","quote":"developers"}]}
+who reports to Neha Rao -> {"intent":"metric","metric":"people","metricQuote":"who reports","filters":[{"field":"reportsTo","value":"Neha Rao","quote":"reports to Neha Rao"}],"show":"list"}
+how many projects are in discussion with the client -> {"intent":"metric","metric":"feasible","metricQuote":"in discussion","filters":[{"field":"salesOutcome","value":"In discussion","quote":"in discussion with the client"}]}
+what is the target date of OPS-101 -> {"intent":"record","records":[{"kind":"task","key":"OPS-101","quote":"OPS-101"}]}
+is https://www.example.com/ feasible -> {"intent":"record","records":[{"kind":"domain","key":"https://www.example.com/","quote":"https://www.example.com/"}]}
 how many tasks are blocked -> {"intent":"clarify","clarification":"There is no 'blocked' status. Which one do you mean?","options":["On-Hold","Currently in delay","Pending"]}
 
 Today is ${today}.`;

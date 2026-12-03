@@ -54,7 +54,7 @@ describe('shortlist', () => {
     ['how many domains are on the R&D tasks page?', 'rnd_page'],
   ] as const) it(`${question} -> ${id}`, () => assert.equal(top(question), id));
   it('puts the likely metrics in the prompt', () => {
-    assert.match(userPrompt({ question: 'which domains are overdue', hints: { codes: [], sites: [], people: [], dates: [] } }), /currently_delayed/);
+    assert.match(userPrompt({ question: 'which domains are overdue', hints: { codes: [], sites: [], people: [], dates: [], enums: [] } }), /currently_delayed/);
   });
 });
 

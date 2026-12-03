@@ -20,8 +20,18 @@ export const QA_OUTCOMES = ['QA Pass', 'QA Fail', 'QA Doubt', 'QA Reject'] as co
 const taskDims = (prefix: string): Record<string, Dimension> => ({
   tl: { label: 'TL', path: `${prefix}assignedToTL`, kind: 'user', array: true, hint: 'team lead of the task' },
   manager: { label: 'Manager', path: `${prefix}assignedToManager`, kind: 'user', array: true, hint: 'manager of the task' },
-  department: { label: 'Department', path: `${prefix}department`, kind: 'enum', values: DEPARTMENTS, hint: 'task department' },
-  taskType: { label: 'Task type', path: `${prefix}taskType`, kind: 'enum', values: TASK_TYPES },
+  department: {
+    label: 'Department', path: `${prefix}department`, kind: 'enum', values: DEPARTMENTS, hint: 'task department',
+    synonyms: { 'R&D': ['r&d', 'rnd'], Operations: ['operations', 'ops'] },
+  },
+  taskType: {
+    label: 'Task type', path: `${prefix}taskType`, kind: 'enum', values: TASK_TYPES,
+    synonyms: {
+      POC: ['poc', 'proof of concept'],
+      Dashboard: ['dashboard'],
+      'Feasibility Check & Sample': ['feasibility check', 'feasibility sample'],
+    },
+  },
   industry: { label: 'Industry', path: `${prefix}industryType`, kind: 'enum', hint: 'e.g. E-Commerce, Travel & Tourism' },
 });
 
@@ -31,8 +41,20 @@ export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
     project: { label: 'Project', path: 'taskId', kind: 'task', hint: 'project code like RD-655' },
     status: { label: 'Status', path: 'status', kind: 'enum', values: DOMAIN_STATUSES },
     region: { label: 'Region', path: 'Region', kind: 'enum', hint: 'country, e.g. India' },
-    platform: { label: 'Platform', path: 'typeOfPlatform', kind: 'enum', values: PLATFORMS },
-    salesOutcome: { label: 'Sales outcome', path: 'salesOutcome', kind: 'enum', values: SALES_OUTCOMES },
+    platform: {
+      label: 'Platform', path: 'typeOfPlatform', kind: 'enum', values: PLATFORMS,
+      synonyms: { web: ['web', 'website'], app: ['app', 'mobile app'], 'both (app & web)': ['both app and web', 'app and web'] },
+    },
+    salesOutcome: {
+      label: 'Sales outcome', path: 'salesOutcome', kind: 'enum', values: SALES_OUTCOMES,
+      synonyms: {
+        'Client rejected solution': ['client rejected', 'rejected solution'],
+        'Solution cost high': ['cost high', 'cost is high', 'cost was high', 'too expensive'],
+        'Project on board': ['on board', 'onboard', 'posted'],
+        'In discussion': ['in discussion', 'discussing'],
+        Lost: ['lost', 'lose', 'did not win', 'not win'],
+      },
+    },
     ...taskDims('_task.'),
   },
   tasks: {
@@ -40,14 +62,31 @@ export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
     ...taskDims(''),
   },
   users: {
-    role: { label: 'Role', path: 'role', kind: 'enum', values: ROLES },
+    role: {
+      label: 'Role', path: 'role', kind: 'enum', values: ROLES,
+      synonyms: {
+        TL: ['team lead', 'team leader', 'tl', 'lead a team'],
+        ATL: ['atl', 'assistant team lead'],
+        QA: ['qa', 'qa person', 'qa people', 'qa team', 'qa member', 'qa reviewer'],
+        Manager: ['manager', 'managers'],
+        Developer: ['developer', 'developers'],
+      },
+    },
     designation: { label: 'Designation', path: 'designation', kind: 'enum' },
     reportsTo: { label: 'Reports to', path: 'reportingTo', kind: 'user', hint: 'the person they report to' },
     active: { label: 'Active', path: 'isActive', kind: 'bool', hint: 'yes / no' },
   },
   qadatas: {
     qaPerson: { label: 'QA person', path: 'assignedTo', kind: 'user', array: true, hint: 'QA reviewer' },
-    qaOutcome: { label: 'QA outcome', path: 'qaOutcome', kind: 'enum', values: QA_OUTCOMES },
+    qaOutcome: {
+      label: 'QA outcome', path: 'qaOutcome', kind: 'enum', values: QA_OUTCOMES,
+      synonyms: {
+        'QA Pass': ['qa pass', 'passed qa'],
+        'QA Fail': ['qa fail', 'failed qa'],
+        'QA Doubt': ['qa doubt'],
+        'QA Reject': ['qa reject', 'rejected by qa'],
+      },
+    },
   },
 };
 
