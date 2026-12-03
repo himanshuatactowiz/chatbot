@@ -23,6 +23,7 @@ is logged to `data/unanswered.jsonl`), never a guess.
 question
   -> hints            project codes, websites, people, dates found with no model       src/understand/hints.ts
   -> understand       one model call fills the form (likely metrics listed first)      src/understand/understand.ts
+  -> clean-up         drop what the question didn't ask for, fix dates/fields (no model) src/understand/normalize.ts
   -> check            form vs catalog; names/values resolved; one repair call if wrong  src/understand/check.ts
   -> route
        metric         build pipeline -> MongoDB -> template answer                     src/metrics/build.ts, run.ts
@@ -67,10 +68,14 @@ collection.
 
 | Command | Needs | Checks |
 | --- | --- | --- |
-| `npm test` | MongoDB (pure parts run without) | catalog integrity, form schema, shortlist, periods, pipeline shapes; every metric's count equals a separately written plain-MongoDB truth; every metric runs grouped by each of its fields |
+| `npm test` | MongoDB (pure parts run without) | the form clean-up against every wrong form the model wrote in past `test:forms` runs (`tests/fixtures/`), and that it leaves right forms alone; catalog integrity, form schema, shortlist, periods, pipeline shapes; every metric's count equals a separately written plain-MongoDB truth; every metric runs grouped by each of its fields |
 | `npm run test:answers` | MongoDB | every case's expected form answered with no model, checked against its plain-MongoDB expectation (verifies metrics, checks and answers alone) |
 | `npm run test:forms` | Ollama + MongoDB | understanding: the model's form for every case vs the expected form, accuracy per field (intent, metric, filters, group-by, period, records) |
 | `npm run test:golden` | Ollama + MongoDB | end to end: the whole bot's answer vs the expectation. A case passing `test:answers` but failing here is an understanding mistake |
+
+When `test:forms` shows a new kind of model mistake, copy the model's wrong form (the `raw` line) into a
+`tests/fixtures/forms-<date>.json` file and add a clean-up rule in `src/understand/normalize.ts` until
+`npm test` passes.
 
 Cases live in `tests/cases/*.json` (QA sheets, dashboard cards, live-log mistakes, core questions). Each has the
 question, a plain-MongoDB expectation and the expected form; see `tests/cases.ts`.

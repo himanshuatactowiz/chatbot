@@ -20,6 +20,7 @@ import type { StoredDoc } from './types.js';
 import { checkForm, FormProblem } from './understand/check.js';
 import type { Form } from './understand/form.js';
 import { findHints, type Hints } from './understand/hints.js';
+import { normalizeForm } from './understand/normalize.js';
 import { understand } from './understand/understand.js';
 
 export interface Context { db: Db; refs: Refs; docs: () => readonly StoredDoc[] }
@@ -41,6 +42,8 @@ export interface AskResult {
   attempts: number;
   /** Problems found in the forms the model wrote (for the log). */
   problems: string[];
+  /** Clean-ups applied to the model's form (understand/normalize.ts), for the log. */
+  fixes: string[];
   pipelines: Document[][];
   seconds: number;
 }
@@ -121,9 +124,15 @@ export async function ask(ctx: Context, question: string, opts: AskOptions = {})
   const groundText = groundOf(question, opts.previous);
   const problems: string[] = [];
   opts.onStatus?.('understanding the question…');
-  let form = await understand(cfg, { question, hints, previous: opts.previous }, opts.signal);
+  const fixes: string[] = [];
+  const clean = (raw: Form): Form => {
+    const n = normalizeForm(raw, question, hints, opts.previous?.form);
+    fixes.push(...n.fixes);
+    return n.form;
+  };
+  let form = clean(await understand(cfg, { question, hints, previous: opts.previous }, opts.signal));
   let attempts = 1;
-  const done = (answer: Answer, pipelines: Document[][] = []): AskResult => ({ answer, form, attempts, problems, pipelines, seconds: (Date.now() - started) / 1000 });
+  const done = (answer: Answer, pipelines: Document[][] = []): AskResult => ({ answer, form, attempts, problems, fixes, pipelines, seconds: (Date.now() - started) / 1000 });
 
   for (;;) {
     try {
@@ -135,7 +144,7 @@ export async function ask(ctx: Context, question: string, opts: AskOptions = {})
       if (fixable) problems.push((e as Error).message);
       if (fixable && attempts < 2) {
         opts.onStatus?.('checking the question again…');
-        form = await understand(cfg, { question, hints, previous: opts.previous, repair: { form, problem: (e as Error).message } }, opts.signal);
+        form = clean(await understand(cfg, { question, hints, previous: opts.previous, repair: { form, problem: (e as Error).message } }, opts.signal));
         attempts++;
         continue;
       }

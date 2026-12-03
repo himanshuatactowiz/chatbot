@@ -10,26 +10,13 @@ import 'dotenv/config';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { loadConfig } from '../src/config.js';
 import { closeDb, connectDb } from '../src/db.js';
-import { Refs, siteKey } from '../src/refs.js';
+import { Refs } from '../src/refs.js';
 import { compactForm, FormSchema, type Form } from '../src/understand/form.js';
 import { findHints } from '../src/understand/hints.js';
+import { normalizeForm } from '../src/understand/normalize.js';
 import { understand } from '../src/understand/understand.js';
 import { loadCaseFiles } from './cases.js';
-
-const loose = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-const filters = (f: Form): string => f.filters.map((x) => `${x.field}=${loose(x.value)}`).sort().join(',');
-const records = (f: Form): string => f.records.map((r) => `${r.kind}=${r.kind === 'domain' ? siteKey(r.key).slice(0, 25) : loose(r.key)}`).sort().join(',');
-const period = (f: Form): string => `${f.period}|${f.from}|${f.to}|${f.dateField}`;
-
-const FIELDS: [string, (want: Form, got: Form) => boolean][] = [
-  ['intent', (w, g) => w.intent === g.intent],
-  ['metric', (w, g) => w.intent !== 'metric' || w.metric === g.metric],
-  ['filters', (w, g) => w.intent !== 'metric' || filters(w) === filters(g)],
-  ['groupBy', (w, g) => w.intent !== 'metric' || w.groupBy === g.groupBy],
-  ['show', (w, g) => w.intent !== 'metric' || Boolean(w.groupBy) || w.show === g.show],
-  ['period', (w, g) => w.intent !== 'metric' || period(w) === period(g)],
-  ['records', (w, g) => w.intent !== 'record' || records(w) === records(g)],
-];
+import { FORM_FIELDS as FIELDS, wrongFields } from './form-compare.js';
 
 const filter = process.argv.slice(2).map((a) => a.toLowerCase());
 const cases = loadCaseFiles().filter((c) => c.form && (!filter.length || filter.some((f) => `${c.id} ${c.q}`.toLowerCase().includes(f))));
@@ -46,16 +33,21 @@ let allRight = 0;
 for (const c of cases) {
   const want = FormSchema.parse(c.form);
   let got: Form;
+  let raw: Form;
   try {
-    got = await understand(cfg, { question: c.q, hints: await findHints(c.q, refs) });
+    const hints = await findHints(c.q, refs);
+    raw = await understand(cfg, { question: c.q, hints });
+    // Scored as the bot uses it: the model's form after the deterministic clean-up.
+    got = normalizeForm(raw, c.q, hints).form;
   } catch (e) {
     say(`ERR   ${c.id.padEnd(12)} ${c.q}\n      ${e instanceof Error ? e.message : String(e)}`);
     continue;
   }
-  const wrong = FIELDS.filter(([, ok]) => !ok(want, got)).map(([k]) => k);
+  const wrong = wrongFields(want, got);
   for (const [k] of FIELDS) if (!wrong.includes(k)) right[k] = (right[k] ?? 0) + 1;
   if (!wrong.length) allRight++;
-  say(`${wrong.length ? 'MISS' : 'OK  '}  ${c.id.padEnd(12)} ${c.q.slice(0, 70)}${wrong.length ? `\n      wrong: ${wrong.join(', ')}\n      want ${JSON.stringify(compactForm(want))}\n      got  ${JSON.stringify(compactForm(got))}` : ''}`);
+  say(`${wrong.length ? 'MISS' : 'OK  '}  ${c.id.padEnd(12)} ${c.q.slice(0, 70)}${wrong.length ? `\n      wrong: ${wrong.join(', ')}\n      want ${JSON.stringify(compactForm(want))}\n      got  ${JSON.stringify(compactForm(got))}
+      raw  ${JSON.stringify(compactForm(raw))}` : ''}`);
 }
 await closeDb();
 const pct = (n: number): string => `${Math.round((n / Math.max(cases.length, 1)) * 100)}%`;

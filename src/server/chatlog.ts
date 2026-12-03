@@ -36,6 +36,7 @@ export class ChatLog {
     try {
       const L = [`\n[${stamp()}] ${error ? 'ERROR' : result?.answer.kind ?? '?'}  ${result ? `${result.seconds.toFixed(1)}s  model calls=${result.attempts}` : ''}  model=${model}`, `USER: ${question}`];
       if (result?.form) L.push(`FORM: ${JSON.stringify(compactForm(result.form))}`);
+      if (result?.fixes.length) L.push('FORM CLEAN-UPS:', ...result.fixes.map((x) => `  - ${x}`));
       if (result?.problems.length) L.push('FORM PROBLEMS:', ...result.problems.map((p) => `  - ${p}`));
       result?.pipelines.forEach((p, i) => L.push(`PIPELINE ${i + 1}:`, indent(JSON.stringify(p))));
       if (result) L.push('ANSWER:', indent(result.answer.text));

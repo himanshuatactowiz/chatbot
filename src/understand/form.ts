@@ -52,7 +52,9 @@ export function formJsonSchema(): Record<string, unknown> {
       clarification: str,
       options: { type: 'array', items: str },
     },
-    required: ['intent', 'metric', 'filters', 'groupBy', 'show', 'period', 'from', 'to', 'dateField', 'records'],
+    // Only intent is required: a required field gets filled even when the question doesn't ask for it (a small
+    // model then invents a period or a grouping). Missing fields take their defaults.
+    required: ['intent'],
   };
 }
 

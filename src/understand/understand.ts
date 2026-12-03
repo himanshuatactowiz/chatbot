@@ -51,7 +51,21 @@ RULES
 - groupBy: "per X", "X wise", "by X", "for each X", "which X has the most" -> groupBy X; "top N" -> limit N.
 - show: "list", "which", "show me the …" -> list; otherwise count.
 - period: one token (${PERIOD_HELP}), or from/to as YYYY-MM-DD (inclusive) for "between A and B". dateField only when the question names the date: completed, target (due), assigned, created, developerAssigned, taskAssigned; else leave it empty.
+- Leave out every field the question does not ask for: no period, groupBy or filter "just in case". Never use "all" as a value.
 - A follow-up ("and for Ajay?", "what about last month", "list them") keeps the previous form and changes only what the new question changes.
+
+EXAMPLES (fields not shown are left out)
+how many websites are on hold for Rahul Shah -> {"intent":"metric","metric":"on_hold","filters":[{"field":"developer","value":"Rahul Shah"}]}
+open domains of TL Neha Rao per status -> {"intent":"metric","metric":"open","filters":[{"field":"tl","value":"Neha Rao"}],"groupBy":"status"}
+how many projects were created in March 2026 -> {"intent":"metric","metric":"tasks","period":"2026-03","dateField":"created"}
+how many domains are due between 1 jan 2026 and 10 jan 2026 -> {"intent":"metric","metric":"open","from":"2026-01-01","to":"2026-01-10","dateField":"target"}
+how many developers are there -> {"intent":"metric","metric":"people","filters":[{"field":"role","value":"Developer"}]}
+who reports to Neha Rao -> {"intent":"metric","metric":"people","filters":[{"field":"reportsTo","value":"Neha Rao"}],"show":"list"}
+how many projects are in discussion with the client -> {"intent":"metric","metric":"feasible","filters":[{"field":"salesOutcome","value":"In discussion"}]}
+what is the target date of OPS-101 -> {"intent":"record","records":[{"kind":"task","key":"OPS-101"}]}
+is https://www.example.com/ feasible -> {"intent":"record","records":[{"kind":"domain","key":"https://www.example.com/"}]}
+how many tasks are blocked -> {"intent":"clarify","clarification":"There is no 'blocked' status. Which one do you mean?","options":["On-Hold","Currently in delay","Pending"]}
+
 Today is ${today}.`;
 }
 
