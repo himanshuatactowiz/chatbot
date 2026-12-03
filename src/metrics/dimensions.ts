@@ -12,7 +12,13 @@ export const DOMAIN_STATUSES = [
 export const SALES_OUTCOMES = ['Client rejected solution', 'Solution cost high', 'Project on board', 'In discussion', 'Lost'] as const;
 export const PLATFORMS = ['web', 'app', 'both (app & web)'] as const;
 export const DEPARTMENTS = ['R&D', 'Operations'] as const;
-export const TASK_TYPES = ['R&D', 'POC', 'Dashboard', 'Feasibility Check & Sample'] as const;
+export const TASK_TYPES = ['R&D', 'POC', 'Sample File', 'Dashboard', 'Feasibility Check & Sample'] as const;
+export const DELIVERY_TYPES = ['api', 'data as a service', 'both(api & data as a service)', 'Crawling Code', 'Dashboard'] as const;
+export const COMPLEXITIES = ['Low', 'Medium', 'High', 'Very High'] as const;
+export const LOGIN_TYPES = ['Free login', 'Paid login'] as const;
+export const FEASIBILITY_CATEGORIES = ['Technical Issues', 'Client Requirement'] as const;
+export const REOPEN_REASONS = ['Development Side Issue', 'Client Side Feedback'] as const;
+export const REOPEN_TEAMS = ['Sales Team', 'Developer Team', 'QA Team'] as const;
 export const ROLES = ['Developer', 'TL', 'ATL', 'Manager', 'QA', 'QATL', 'Head', 'Admin', 'SuperAdmin', 'Sales', 'Marketing'] as const;
 export const QA_OUTCOMES = ['QA Pass', 'QA Fail', 'QA Doubt', 'QA Reject'] as const;
 
@@ -20,6 +26,8 @@ export const QA_OUTCOMES = ['QA Pass', 'QA Fail', 'QA Doubt', 'QA Reject'] as co
 const taskDims = (prefix: string): Record<string, Dimension> => ({
   tl: { label: 'TL', path: `${prefix}assignedToTL`, kind: 'user', array: true, hint: 'team lead of the task' },
   manager: { label: 'Manager', path: `${prefix}assignedToManager`, kind: 'user', array: true, hint: 'manager of the task' },
+  assignedBy: { label: 'Assigned by', path: `${prefix}assignedBy`, kind: 'user', hint: 'person who created/assigned the task' },
+  head: { label: 'Head', path: `${prefix}assignedTo`, kind: 'user', array: true, hint: 'ops head assigned to the task' },
   department: {
     label: 'Department', path: `${prefix}department`, kind: 'enum', values: DEPARTMENTS, hint: 'task department',
     synonyms: { 'R&D': ['r&d', 'rnd'], Operations: ['operations', 'ops'] },
@@ -29,10 +37,25 @@ const taskDims = (prefix: string): Record<string, Dimension> => ({
     synonyms: {
       POC: ['poc', 'proof of concept'],
       Dashboard: ['dashboard'],
+      'Sample File': ['sample file'],
       'Feasibility Check & Sample': ['feasibility check', 'feasibility sample'],
     },
   },
+  deliveryType: {
+    label: 'Delivery type', path: `${prefix}typeOfDelivery`, kind: 'enum', values: DELIVERY_TYPES,
+    synonyms: {
+      api: ['api delivery', 'via api'],
+      'data as a service': ['data as a service', 'daas'],
+      'both(api & data as a service)': ['both api and daas', 'api and data as a service'],
+      'Crawling Code': ['crawling code'],
+    },
+  },
+  complexity: { label: 'Complexity', path: `${prefix}complexity`, kind: 'enum', values: COMPLEXITIES },
   industry: { label: 'Industry', path: `${prefix}industryType`, kind: 'enum', hint: 'e.g. E-Commerce, Travel & Tourism' },
+  tlApproved: { label: 'TL approved', path: `${prefix}tlApproved`, kind: 'bool', hint: 'yes / no' },
+  managerApproved: { label: 'Manager approved', path: `${prefix}managerApproved`, kind: 'bool', hint: 'yes / no' },
+  reopenCount: { label: 'Reopen count', path: `${prefix}reopenCount`, kind: 'number', hint: 'number of reopens' },
+  taskEscalationCount: { label: 'Task escalation count', path: `${prefix}escalationCount`, kind: 'number', hint: 'number of escalations on task' },
 });
 
 export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
@@ -55,10 +78,48 @@ export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
         Lost: ['lost', 'lose', 'did not win', 'not win'],
       },
     },
+    postedToClient: { label: 'Posted to client', path: 'postedToClient', kind: 'bool', hint: 'yes / no' },
+    postedBy: { label: 'Posted by', path: 'postedBy', kind: 'user' },
+    qaSkipped: { label: 'QA skipped', path: 'qaSkipped', kind: 'bool', hint: 'yes / no' },
+    feasible: { label: 'Feasible', path: 'submission.feasible', kind: 'bool', hint: 'yes / no' },
+    partialFeasible: { label: 'Partially feasible', path: 'submission.partialFeasible', kind: 'bool', hint: 'yes / no' },
+    feasibilityCategory: { label: 'Feasibility category', path: 'feasibilityCategory', kind: 'enum', values: FEASIBILITY_CATEGORIES },
+    reopenReason: {
+      label: 'Reopen reason', path: 'reopenReason', kind: 'enum', values: REOPEN_REASONS,
+      synonyms: {
+        'Development Side Issue': ['development side', 'dev side issue'],
+        'Client Side Feedback': ['client side', 'client feedback'],
+      },
+    },
+    reopenAccountableTeam: {
+      label: 'Accountable team', path: 'reopenAccountableTeam', kind: 'enum', values: REOPEN_TEAMS,
+      synonyms: {
+        'Sales Team': ['sales team'],
+        'Developer Team': ['developer team', 'dev team'],
+        'QA Team': ['qa team'],
+      },
+    },
+    reopenedBy: { label: 'Reopened by', path: 'reopenedBy.id', kind: 'user' },
+    proxy: { label: 'Proxy', path: 'proxy', kind: 'enum' },
+    security: { label: 'Security', path: 'security', kind: 'enum' },
+    delayedCount: { label: 'Times delayed', path: 'delayedCount', kind: 'number' },
+    rejectCount: { label: 'Times rejected', path: 'rejectDomainCount', kind: 'number' },
+    inRDCount: { label: 'Times in R&D', path: 'inRDCount', kind: 'number' },
+    domainEscalationCount: { label: 'Escalation count', path: 'escalationCount', kind: 'number' },
+    deliveredCount: { label: 'Delivered count', path: 'deliveredCount', kind: 'number' },
     ...taskDims('_task.'),
   },
   tasks: {
     project: { label: 'Project', path: '_id', kind: 'task', hint: 'project code like RD-655' },
+    sampleRequired: { label: 'Sample file required', path: 'sampleFileRequired', kind: 'bool', hint: 'yes / no' },
+    userLogin: { label: 'Login required', path: 'userLogin', kind: 'bool', hint: 'yes / no' },
+    loginType: { label: 'Login type', path: 'loginType', kind: 'enum', values: LOGIN_TYPES },
+    taskFeasible: { label: 'Task feasible', path: 'fessible', kind: 'bool', hint: 'yes / no' },
+    country: { label: 'Country', path: 'country', kind: 'enum', array: true },
+    frequency: { label: 'Frequency', path: 'frequency', kind: 'enum' },
+    outputFormat: { label: 'Output format', path: 'oputputFormat', kind: 'enum' },
+    rpm: { label: 'RPM', path: 'RPM', kind: 'number' },
+    expectedDeliveryCount: { label: 'Expected deliveries', path: 'expectedDeliveryCount', kind: 'number' },
     ...taskDims(''),
   },
   users: {
@@ -72,12 +133,14 @@ export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
         Developer: ['developer', 'developers'],
       },
     },
+    department: { label: 'Department', path: 'department', kind: 'enum' },
     designation: { label: 'Designation', path: 'designation', kind: 'enum' },
     reportsTo: { label: 'Reports to', path: 'reportingTo', kind: 'user', hint: 'the person they report to' },
     active: { label: 'Active', path: 'isActive', kind: 'bool', hint: 'yes / no' },
   },
   qadatas: {
     qaPerson: { label: 'QA person', path: 'assignedTo', kind: 'user', array: true, hint: 'QA reviewer' },
+    submittedBy: { label: 'Submitted by', path: 'submittedBy', kind: 'user', hint: 'developer who submitted for QA' },
     qaOutcome: {
       label: 'QA outcome', path: 'qaOutcome', kind: 'enum', values: QA_OUTCOMES,
       synonyms: {
@@ -87,6 +150,38 @@ export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
         'QA Reject': ['qa reject', 'rejected by qa'],
       },
     },
+    errorsSubmittedToDev: { label: 'Errors sent to dev', path: 'errorsSubmittedToDev', kind: 'bool', hint: 'yes / no' },
+    fileRejectionResubmit: { label: 'File rejection resubmit', path: 'fileRejectionResubmit', kind: 'bool', hint: 'yes / no' },
+    round: { label: 'QA round', path: 'round', kind: 'number' },
+    qaFailCount: { label: 'QA fail count', path: 'qaFailCount', kind: 'number' },
+    totalQATimeMs: { label: 'Total QA time (ms)', path: 'totalQATimeMs', kind: 'number' },
+  },
+  pocs: {
+    project: { label: 'Project', path: 'taskId', kind: 'task', hint: 'project code like RD-655' },
+    industry: { label: 'Industry', path: 'Industry', kind: 'enum' },
+    outputFormat: { label: 'Output format', path: 'OutputFormat', kind: 'enum' },
+    deliveryMode: { label: 'Delivery mode', path: 'OutputDeliveryMode', kind: 'enum' },
+    frequency: { label: 'Frequency', path: 'Frequency', kind: 'enum' },
+    clientGeography: { label: 'Client geography', path: 'ClientGeography', kind: 'enum' },
+    assignedByName: { label: 'Assigned by', path: 'asignedBy', kind: 'enum' },
+  },
+  annotations: {
+    region: { label: 'Region', path: 'region', kind: 'enum' },
+    complexity: { label: 'Complexity', path: 'complexity', kind: 'enum' },
+    tlName: { label: 'TL', path: 'tl', kind: 'enum', array: true },
+  },
+  activitylogs: {
+    project: { label: 'Project', path: 'taskId', kind: 'task', hint: 'project code like RD-655' },
+    action: { label: 'Action', path: 'action', kind: 'enum' },
+    role: { label: 'Role', path: 'role', kind: 'enum', values: ROLES },
+    changedBy: { label: 'Changed by', path: 'changedBy', kind: 'enum' },
+  },
+  teamkpitargets: {
+    month: { label: 'Month', path: 'month', kind: 'enum', hint: 'YYYY-MM' },
+  },
+  kpisnapshots: {
+    year: { label: 'Year', path: 'year', kind: 'enum' },
+    month: { label: 'Month', path: 'month', kind: 'enum' },
   },
 };
 
@@ -97,11 +192,16 @@ export const DATE_FIELDS: Record<Collection, Record<string, DateField>> = {
     developerAssigned: { label: 'developer assigned', path: 'devloperAssignDate' },
     target: { label: 'target date', path: 'targetDate' },
     completed: { label: 'completed', path: 'completeDate' },
+    reopened: { label: 'reopened', path: 'reopenedAt' },
+    posted: { label: 'posted to client', path: 'postedAt' },
+    onHold: { label: 'put on hold', path: 'onHoldAt' },
     created: { label: 'created', path: 'createdAt' },
   },
   tasks: {
     assigned: { label: 'assigned', path: 'taskAssignedDate' },
     completed: { label: 'completed', path: 'completeDate' },
+    deliveryStart: { label: 'delivery start', path: 'deliveryStartDate' },
+    deliveryEnd: { label: 'delivery end', path: 'deliveryEndDate' },
     created: { label: 'created', path: 'createdAt' },
     raised: { label: 'escalation raised', path: 'escalations.raisedAt' },
   },
@@ -111,6 +211,26 @@ export const DATE_FIELDS: Record<Collection, Record<string, DateField>> = {
   qadatas: {
     submitted: { label: 'submitted for QA', path: 'submittedAt' },
     picked: { label: 'picked for QA', path: 'pickedAt' },
+    errorsSubmitted: { label: 'errors sent to dev', path: 'errorsSubmittedAt' },
+    created: { label: 'created', path: 'createdAt' },
+  },
+  pocs: {
+    date: { label: 'POC date', path: 'date' },
+    created: { label: 'created', path: 'createdAt' },
+  },
+  annotations: {
+    assigned: { label: 'assigned', path: 'assignDate' },
+    completed: { label: 'completed', path: 'completeDate' },
+    created: { label: 'created', path: 'createdAt' },
+  },
+  activitylogs: {
+    timestamp: { label: 'logged at', path: 'timestamp' },
+  },
+  teamkpitargets: {
+    created: { label: 'created', path: 'createdAt' },
+  },
+  kpisnapshots: {
+    snapshot: { label: 'snapshot date', path: 'snapshotDate' },
     created: { label: 'created', path: 'createdAt' },
   },
 };

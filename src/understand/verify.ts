@@ -56,8 +56,8 @@ export function verifyForm(raw: Form, question: string, hints: Hints, previous?:
   const fixes: string[] = [];
   const prevQ = previousQuestion;
 
-  const same = (k: 'metric' | 'period' | 'from' | 'to' | 'groupBy' | 'dateField'): boolean => Boolean(previous && f[k] && previous[k] === f[k]);
-  const inPreviousFilter = (x: Filter): boolean => Boolean(previous?.filters.some((p) => p.field === x.field && compact(p.value) === compact(x.value)));
+  const same = (k: 'metric' | 'period' | 'from' | 'to' | 'groupBy' | 'timeBucket' | 'dateField'): boolean => Boolean(previous && f[k] && previous[k] === f[k]);
+  const inPreviousFilter = (x: Filter): boolean => Boolean(previous?.filters.some((p) => p.field === x.field && (p.op ?? 'eq') === (x.op ?? 'eq') && compact(p.value) === compact(x.value)));
   const inPreviousRecord = (r: Form['records'][number]): boolean => Boolean(previous?.records.some((p) => p.kind === r.kind && compact(p.key) === compact(r.key)));
 
   // 1. Records: each record must quote the question (or come from the previous form).
@@ -143,10 +143,25 @@ export function verifyForm(raw: Form, question: string, hints: Hints, previous?:
       f.dateField = '';
     }
 
-    // 5. Group-by: must quote the question (or come from previous form).
-    if (f.groupBy && !same('groupBy') && !quoteIn(f.groupByQuote, question, prevQ)) {
-      fixes.push(`dropped groupBy "${f.groupBy}" (quote "${f.groupByQuote}" not in question)`);
-      f.groupBy = ''; f.groupByQuote = ''; f.limit = 0;
+    // 5. Group-by / timeBucket / aggregates / having: must quote the question (or come from previous form).
+    if ((f.groupBy || f.timeBucket) && !(same('groupBy') && same('timeBucket')) && !quoteIn(f.groupByQuote, question, prevQ)) {
+      if (f.groupBy) fixes.push(`dropped groupBy "${f.groupBy}" (quote "${f.groupByQuote}" not in question)`);
+      if (f.timeBucket) fixes.push(`dropped timeBucket "${f.timeBucket}" (quote "${f.groupByQuote}" not in question)`);
+      f.groupBy = ''; f.groupByExtra = []; f.timeBucket = ''; f.groupByQuote = ''; f.limit = 0;
+    }
+    if (f.aggregates.length) {
+      f.aggregates = f.aggregates.filter((a) => {
+        if (quoteIn(a.quote, question, prevQ)) return true;
+        fixes.push(`dropped aggregate ${a.fn}(${a.field}) (quote "${a.quote}" not in question)`);
+        return false;
+      });
+    }
+    if (f.having.length) {
+      f.having = f.having.filter((h) => {
+        if (quoteIn(h.quote, question, prevQ)) return true;
+        fixes.push(`dropped having ${h.metric} ${h.op} ${h.value} (quote "${h.quote}" not in question)`);
+        return false;
+      });
     }
   }
 

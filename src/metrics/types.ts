@@ -1,6 +1,15 @@
 import type { Document } from 'mongodb';
 
-export type Collection = 'domains' | 'tasks' | 'users' | 'qadatas';
+export type Collection =
+  | 'domains'
+  | 'tasks'
+  | 'users'
+  | 'qadatas'
+  | 'pocs'
+  | 'annotations'
+  | 'activitylogs'
+  | 'kpisnapshots'
+  | 'teamkpitargets';
 
 /**
  * How a filter value is turned into a MongoDB condition:
@@ -8,7 +17,7 @@ export type Collection = 'domains' | 'tasks' | 'users' | 'qadatas';
  *   enum  a stored value, matched exactly after fuzzy resolution against the real values
  *   bool  yes / no
  */
-export type DimKind = 'user' | 'task' | 'enum' | 'bool';
+export type DimKind = 'user' | 'task' | 'enum' | 'bool' | 'number' | 'date';
 
 export interface Dimension {
   label: string;
@@ -30,8 +39,14 @@ export interface DateField { label: string; path: string }
 export interface Measure {
   id: string;
   label: string;
+  /** 'count' (default) counts rows where `when` is true; 'sum' / 'avg' aggregate numeric `expr`. */
+  kind?: 'count' | 'sum' | 'avg';
   /** Boolean expression on a row: the measure counts the rows where it is true. */
-  when: Document;
+  when?: Document;
+  /** Numeric expression on a row for 'sum' or 'avg'. */
+  expr?: Document | string;
+  /** How to format the number in answers (default 'number'; 'ms_hours' converts milliseconds to hours). */
+  format?: 'number' | 'ms_hours';
 }
 
 export interface Metric {

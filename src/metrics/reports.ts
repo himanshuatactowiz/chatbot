@@ -88,4 +88,53 @@ export const REPORT_METRICS: Metric[] = [
     ],
     extraDims: { kpiCategory: { label: 'KPI category', path: 'kpiCategory', kind: 'enum', values: ['R&D', 'POC', 'Feasibility'] } },
   },
+  {
+    collection: 'qadatas', id: 'qa_errors', label: 'QA errors', unit: 'QA errors', defaultDate: 'submitted',
+    aliases: ['qa errors', 'qa defects', 'qa issues', 'errors by type', 'dev status of qa errors', 'unresolved qa errors'],
+    description: 'Individual QA errors logged on QA records (unwound from qadatas.qaErrors).',
+    source: 'backend/models/qaModal.js qaErrors',
+    stages: [{ $unwind: '$qaErrors' }],
+    measures: [
+      { id: 'pending', label: 'Dev pending', when: eq('$qaErrors.devStatus', 'Pending') },
+      { id: 'resolved', label: 'Dev resolved', when: eq('$qaErrors.devStatus', 'Resolved') },
+      { id: 'qaPass', label: 'QA pass', when: eq('$qaErrors.errorStatus', 'QA Pass') },
+      { id: 'qaReject', label: 'QA reject', when: eq('$qaErrors.errorStatus', 'QA Reject') },
+    ],
+    extraDims: {
+      errorType: { label: 'Error type', path: 'qaErrors.errorType', kind: 'enum' },
+      devStatus: { label: 'Dev status', path: 'qaErrors.devStatus', kind: 'enum', values: ['Pending', 'Resolved', 'No Error'] },
+      errorStatus: { label: 'Error QA status', path: 'qaErrors.errorStatus', kind: 'enum', values: ['QA Pending', 'QA Pass', 'QA Reject'] },
+      pmStatus: { label: 'PM status', path: 'qaErrors.pmStatus', kind: 'enum', values: ['Pending', 'Requested', 'Approved', 'Rejected'] },
+    },
+  },
+  {
+    collection: 'qadatas', id: 'qa_doubts', label: 'QA doubts', unit: 'QA doubts', defaultDate: 'submitted',
+    aliases: ['qa doubts', 'doubts raised by qa', 'pending qa doubts'],
+    description: 'Individual QA doubts logged on QA records (unwound from qadatas.qaDoubts).',
+    source: 'backend/models/qaModal.js qaDoubts',
+    stages: [{ $unwind: '$qaDoubts' }],
+    measures: [
+      { id: 'pending', label: 'Pending', when: eq('$qaDoubts.doubtStatus', 'Pending') },
+      { id: 'markedError', label: 'Marked as Error', when: eq('$qaDoubts.doubtStatus', 'Marked as Error') },
+      { id: 'markedNoError', label: 'Marked as No Error', when: eq('$qaDoubts.doubtStatus', 'Marked as No Error') },
+    ],
+    extraDims: {
+      doubtStatus: { label: 'Doubt status', path: 'qaDoubts.doubtStatus', kind: 'enum', values: ['Pending', 'Marked as Error', 'Marked as No Error'] },
+      doubtAssignee: { label: 'Doubt assignee', path: 'qaDoubts.assignees', kind: 'user', array: true },
+    },
+  },
+  {
+    collection: 'qadatas', id: 'qa_time_logs', label: 'QA time logs', unit: 'QA sessions', defaultDate: 'submitted',
+    aliases: ['qa time', 'qa hours', 'qa duration', 'time spent in qa', 'qa time logs'],
+    description: 'QA review sessions logged on QA records (unwound from qadatas.timeLogs), with total hours.',
+    source: 'backend/models/qaModal.js timeLogs / qaKpiController.js',
+    stages: [{ $unwind: '$timeLogs' }],
+    measures: [
+      { id: 'totalHours', label: 'Total hours', kind: 'sum', expr: '$timeLogs.durationMs', format: 'ms_hours' },
+    ],
+    extraDims: {
+      sessionQaPerson: { label: 'Session QA person', path: 'timeLogs.qaPersonId', kind: 'user' },
+      qaEndStatus: { label: 'End status', path: 'timeLogs.qaEndStatus', kind: 'enum' },
+    },
+  },
 ];

@@ -62,6 +62,37 @@ describe('verifyForm', () => {
     assert.ok(fixes.length >= 4);
   });
 
+  it('drops timeBucket when groupByQuote is missing', async () => {
+    const q = 'how many tasks were created?';
+    const hints = await findHints(q, fakeRefs);
+    const raw = FormSchema.parse({
+      intent: 'metric',
+      metric: 'tasks',
+      metricQuote: 'tasks',
+      timeBucket: 'month',
+      groupByQuote: 'per month',
+    });
+    const { form, fixes } = verifyForm(raw, q, hints);
+    assert.equal(form.timeBucket, '');
+    assert.ok(fixes.some((x) => x.includes('timeBucket')));
+  });
+
+  it('drops unquoted aggregates and having clauses', async () => {
+    const q = 'how many domains are open?';
+    const hints = await findHints(q, fakeRefs);
+    const raw = FormSchema.parse({
+      intent: 'metric',
+      metric: 'open',
+      metricQuote: 'open',
+      aggregates: [{ fn: 'avg', field: 'delayedCount', quote: 'average delay' }],
+      having: [{ metric: 'count', op: 'gte', value: 5, quote: 'at least 5' }],
+    });
+    const { form, fixes } = verifyForm(raw, q, hints);
+    assert.deepEqual(form.aggregates, []);
+    assert.deepEqual(form.having, []);
+    assert.ok(fixes.length >= 2);
+  });
+
   it('keeps values whose quote has a typo', async () => {
     const q = 'how many domains are under devlopment?';
     const hints = await findHints(q, fakeRefs);

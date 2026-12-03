@@ -17,9 +17,28 @@ const TIMEOUT_MS = 20_000;
 function totals(doc: Document | undefined, q: MetricQuery): Totals {
   const measures: Record<string, number> = {};
   for (const m of q.metric.measures ?? []) measures[m.id] = Number(doc?.[m.id] ?? 0);
+  for (const a of q.aggregates ?? []) measures[a.id] = Number(doc?.[a.id] ?? 0);
   const t: Totals = { rows: Number(doc?.['rows'] ?? 0), measures };
   if (distinctOf(q.metric)) t.distinct = Number(doc?.['distinct'] ?? 0);
   return t;
+}
+
+const USER_ROLES_FOR_DIM: Record<string, string[]> = {
+  developer: ['Developer'],
+  workDev: ['Developer'],
+  tl: ['TL', 'ATL'],
+  manager: ['Manager'],
+  qaPerson: ['QA', 'QATL'],
+  sessionQaPerson: ['QA', 'QATL'],
+  head: ['Head'],
+};
+
+async function groupLabel(id: unknown, refs: Refs): Promise<string> {
+  if (id && typeof id === 'object' && !('_bsontype' in id) && !(id instanceof Date)) {
+    const parts = await Promise.all(Object.values(id as Record<string, unknown>).map(async (v) => (await readable(v, refs)) || '(none)'));
+    return parts.join(' · ');
+  }
+  return (await readable(id, refs)) || '(none)';
 }
 
 /** A stored value as text: ids -> names / project codes / websites, dates -> YYYY-MM-DD, lists joined. */
@@ -45,10 +64,27 @@ export async function runMetric(db: Db, refs: Refs, q: MetricQuery): Promise<Run
   const coll = db.collection(q.metric.collection);
   const run = (p: Document[]): Promise<Document[]> => coll.aggregate(p, { maxTimeMS: TIMEOUT_MS }).toArray();
 
-  if (q.groupBy) {
+  if (q.groupBy || q.groupByExtra?.length || q.timeBucket) {
     const pipeline = buildPipeline(q, live);
     const docs = await run(pipeline);
-    const groups = await Promise.all(docs.map(async (d) => ({ label: (await readable(d['_id'], refs)) || '(none)', ...totals(d, q) })));
+    let groups = await Promise.all(docs.map(async (d) => ({ label: await groupLabel(d['_id'], refs), ...totals(d, q) })));
+    if (q.includeZero && q.groupBy?.dim.kind === 'user' && !q.groupByExtra?.length && !q.timeBucket) {
+      const roles = USER_ROLES_FOR_DIM[q.groupBy.id];
+      const userFilter: Document = { isActive: true, ...(roles ? { role: { $in: roles } } : {}) };
+      const allUsers = await db.collection('users').find(userFilter, { projection: { name: 1 } }).toArray();
+      const seen = new Set(groups.map((g) => g.label.toLowerCase()));
+      const zeroMeasures: Record<string, number> = {};
+      for (const m of q.metric.measures ?? []) zeroMeasures[m.id] = 0;
+      for (const a of q.aggregates ?? []) zeroMeasures[a.id] = 0;
+      for (const u of allUsers) {
+        const name = String(u['name'] ?? '').trim();
+        if (!name || seen.has(name.toLowerCase())) continue;
+        groups.push({ label: name, rows: 0, ...(distinctOf(q.metric) ? { distinct: 0 } : {}), measures: { ...zeroMeasures } });
+      }
+      if (q.sortBy === 'count_asc') groups.sort((a, b) => a.rows - b.rows || a.label.localeCompare(b.label));
+      else groups.sort((a, b) => b.rows - a.rows || a.label.localeCompare(b.label));
+      if (q.limit) groups = groups.slice(0, q.limit);
+    }
     return { result: { kind: 'groups', groups }, pipelines: [pipeline] };
   }
   if (q.show === 'list') {

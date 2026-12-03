@@ -7,22 +7,49 @@ import { DIM_IDS, METRIC_IDS } from '../metrics/catalog.js';
 import { ALL_DATE_IDS } from '../metrics/dimensions.js';
 
 export const INTENTS = ['metric', 'record', 'search', 'clarify', 'unsupported'] as const;
+export const FILTER_OPS = ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'exists', 'contains'] as const;
+export const HAVING_OPS = ['gt', 'gte', 'lt', 'lte', 'eq', 'ne'] as const;
+export const AGG_FNS = ['sum', 'avg', 'min', 'max'] as const;
+export const TIME_BUCKETS = ['day', 'week', 'month', 'year'] as const;
+export const RECORD_KINDS = ['task', 'domain', 'user', 'poc', 'annotation'] as const;
+export const SORT_BY = ['count', 'count_asc', 'rate', 'rate_asc', 'date_desc', 'date_asc'] as const;
 
 export const FormSchema = z.object({
   intent: z.enum(INTENTS),
   metric: z.string().default(''),
   metricQuote: z.string().default(''),
-  filters: z.array(z.object({ field: z.string(), value: z.string(), quote: z.string().default('') })).default([]),
+  filters: z.array(z.object({
+    field: z.string(),
+    value: z.string(),
+    quote: z.string().default(''),
+    op: z.enum(FILTER_OPS).default('eq'),
+  })).default([]),
   groupBy: z.string().default(''),
+  groupByExtra: z.array(z.string()).default([]),
   groupByQuote: z.string().default(''),
+  timeBucket: z.enum(['', ...TIME_BUCKETS]).default(''),
+  aggregates: z.array(z.object({
+    fn: z.enum(AGG_FNS),
+    field: z.string(),
+    as: z.string().default(''),
+    quote: z.string().default(''),
+  })).default([]),
+  having: z.array(z.object({
+    metric: z.string(),
+    op: z.enum(HAVING_OPS),
+    value: z.number(),
+    quote: z.string().default(''),
+  })).default([]),
+  includeZero: z.boolean().default(false),
   show: z.enum(['count', 'list']).default('count'),
+  sortBy: z.enum(['', ...SORT_BY]).default(''),
   limit: z.number().int().min(0).max(500).default(0),
   period: z.string().default(''),
   from: z.string().default(''),
   to: z.string().default(''),
   periodQuote: z.string().default(''),
   dateField: z.string().default(''),
-  records: z.array(z.object({ kind: z.enum(['task', 'domain', 'user']), key: z.string(), quote: z.string().default('') })).default([]),
+  records: z.array(z.object({ kind: z.enum(RECORD_KINDS), key: z.string(), quote: z.string().default('') })).default([]),
   clarification: z.string().default(''),
   options: z.array(z.string()).default([]),
 });
@@ -44,17 +71,59 @@ export function formJsonSchema(): Record<string, unknown> {
       intent: { type: 'string', enum: [...INTENTS] },
       metric: oneOf(METRIC_IDS),
       metricQuote: str,
-      filters: { type: 'array', items: { type: 'object', properties: { field: { type: 'string', enum: DIM_IDS }, value: str, quote: str }, required: ['field', 'value', 'quote'] } },
+      filters: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            field: { type: 'string', enum: DIM_IDS },
+            value: str,
+            quote: str,
+            op: { type: 'string', enum: [...FILTER_OPS] },
+          },
+          required: ['field', 'value', 'quote'],
+        },
+      },
       groupBy: oneOf(DIM_IDS),
+      groupByExtra: { type: 'array', items: { type: 'string', enum: DIM_IDS } },
       groupByQuote: str,
+      timeBucket: oneOf(TIME_BUCKETS),
+      aggregates: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            fn: { type: 'string', enum: [...AGG_FNS] },
+            field: { type: 'string', enum: DIM_IDS },
+            as: str,
+            quote: str,
+          },
+          required: ['fn', 'field', 'quote'],
+        },
+      },
+      having: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            metric: str,
+            op: { type: 'string', enum: [...HAVING_OPS] },
+            value: { type: 'number' },
+            quote: str,
+          },
+          required: ['metric', 'op', 'value', 'quote'],
+        },
+      },
+      includeZero: { type: 'boolean' },
       show: { type: 'string', enum: ['count', 'list'] },
+      sortBy: oneOf(SORT_BY),
       limit: { type: 'integer' },
       period: str,
       from: str,
       to: str,
       periodQuote: str,
       dateField: oneOf(ALL_DATE_IDS),
-      records: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['task', 'domain', 'user'] }, key: str, quote: str }, required: ['kind', 'key', 'quote'] } },
+      records: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: [...RECORD_KINDS] }, key: str, quote: str }, required: ['kind', 'key', 'quote'] } },
       clarification: str,
       options: { type: 'array', items: str },
     },
@@ -68,7 +137,11 @@ export function formJsonSchema(): Record<string, unknown> {
 export function compactForm(f: Form): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(f)) {
-    if (v === '' || v === 0 || (Array.isArray(v) && !v.length) || (k === 'show' && v === 'count')) continue;
+    if (v === '' || v === 0 || v === false || (Array.isArray(v) && !v.length) || (k === 'show' && v === 'count')) continue;
+    if (k === 'filters') {
+      out[k] = f.filters.map((x) => (x.op === 'eq' ? { field: x.field, value: x.value, quote: x.quote } : x));
+      continue;
+    }
     out[k] = v;
   }
   return out;

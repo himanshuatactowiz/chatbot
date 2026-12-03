@@ -30,7 +30,7 @@ A task (a project, code like RD-655) has domains (websites). Developers work on 
 
 intent:
 - metric: a count, list or breakdown that one metric below answers.
-- record: details of specific named things: a project code, a website address, or a person (their status, region, platform, developers, TL, target date, feasibility, sample file format…). Put each in records as {kind: task|domain|user, key: the code / address / name as written}.
+- record: details of specific named things: a project code, a website address, a person, a POC, or an annotation (their status, region, platform, developers, TL, target date, feasibility, sample file format…). Put each in records as {kind: task|domain|user|poc|annotation, key: the code / address / name as written}.
 - search: about the written content of projects (descriptions, scope, requirements) that no metric answers.
 - clarify: the question is ambiguous, or uses a word that is no metric's label or alias (e.g. "stuck", "critical", "priority", "important"). Write clarification (a short question) and options (2-4 metric labels).
 - unsupported: not about TMS data, or no metric fits.
@@ -40,18 +40,24 @@ ${catalogText()}
 
 FILTER / GROUP-BY FIELDS (field [allowed values] or (meaning))
 domain metrics: ${dimsText('domains')}
-task metrics (tasks, tasks_completed, tasks_not_completed, open_escalations, resolved_escalations): ${dimsText('tasks')}
+task & escalation metrics: ${dimsText('tasks')}
 people: ${dimsText('users')}
-qa_rounds, qa_records: ${dimsText('qadatas')}
+qa metrics: ${dimsText('qadatas')}
+pocs: ${dimsText('pocs')}
+annotations: ${dimsText('annotations')}
+activity_logs: ${dimsText('activitylogs')}
+team_kpi_targets: ${dimsText('teamkpitargets')}
+kpi_snapshots: ${dimsText('kpisnapshots')}
 ${extraDimsText()}
 
 RULES
-- Evidence quotes: for every value you fill, quote the exact words from the question that justify it — metricQuote for metric, quote inside each filter and record, groupByQuote for groupBy, periodQuote for period / from / to. If you cannot quote words from the question for a field, leave that field out.
+- Evidence quotes: for every value you fill, quote the exact words from the question that justify it — metricQuote for metric, quote inside each filter and record, groupByQuote for groupBy/timeBucket, periodQuote for period / from / to. If you cannot quote words from the question for a field, leave that field out.
 - metric: the metric whose label or alias matches the question's words. A status word picks its own metric ("on hold" -> on_hold, "QA pass" -> qa_pass), also when other filters are added (on_hold + a developer filter). "per status" / "status wise" -> total grouped by status.
-- filters: only what the question says. Copy names, codes and values as written. Never add a person or project the question does not name. If "Recognised in the question" lists a code, website, person, date or enum value, use it in filters or records.
-- groupBy: "per X", "X wise", "by X", "for each X", "which X has the most" -> groupBy X; "top N" -> limit N.
-- show: "list", "which", "show me the …" -> list; otherwise count.
-- period: one token (${PERIOD_HELP}), or from/to as YYYY-MM-DD (inclusive) for "between A and B". dateField only when the question names the date: completed, target (due), assigned, created, developerAssigned, taskAssigned; else leave it empty.
+- filters: only what the question says. Copy names, codes and values as written. Never add a person or project the question does not name. Default op is "eq"; use op "ne" for exclusions ("except", "not in"), "gt"/"gte"/"lt"/"lte" for numeric comparisons ("more than 2 delays" -> field:"delayedCount", op:"gte", value:"3"), "exists" ("yes"/"no") for missing/present fields, and "contains" for text substring match. If "Recognised in the question" lists a code, website, person, date or enum value, use it in filters or records.
+- groupBy / groupByExtra / timeBucket: "per X", "X wise", "by X", "for each X", "which X has the most/least" -> groupBy X; add groupByExtra for a second breakdown ("per TL per status"); "month by month", "per week", "daily trend" -> timeBucket (day|week|month|year) with groupByQuote; "top N" / "bottom N" -> limit N.
+- aggregates & having: use aggregates ([{fn:"sum"|"avg"|"min"|"max", field, quote}]) when asked for average/total/min/max of a numeric field; use having ([{metric:"count"|"rate"|..., op, value, quote}]) for post-group thresholds ("more than 5 domains").
+- show, sortBy & includeZero: "list", "which", "show me the …" -> list; otherwise count. Use sortBy "count_asc" / "rate_asc" (and includeZero: true when grouping by people so 0-count people appear) for "least", "lowest", "worst", "minimum"; "rate" for highest rate; "date_desc"/"date_asc" for latest/oldest lists.
+- period: one token (${PERIOD_HELP}), or from/to as YYYY-MM-DD (inclusive) for "between A and B". dateField only when the question names the date: completed, target (due), assigned, created, developerAssigned, taskAssigned, reopened, posted; else leave it empty.
 - Leave out every field the question does not ask for: no period, groupBy or filter "just in case". Never use "all" as a value.
 - A follow-up ("and for Ajay?", "what about last month", "list them") keeps the previous form and changes only what the new question changes.
 
@@ -65,6 +71,8 @@ who reports to Neha Rao -> {"intent":"metric","metric":"people","metricQuote":"w
 how many projects are in discussion with the client -> {"intent":"metric","metric":"feasible","metricQuote":"in discussion","filters":[{"field":"salesOutcome","value":"In discussion","quote":"in discussion with the client"}]}
 what is the target date of OPS-101 -> {"intent":"record","records":[{"kind":"task","key":"OPS-101","quote":"OPS-101"}]}
 is https://www.example.com/ feasible -> {"intent":"record","records":[{"kind":"domain","key":"https://www.example.com/","quote":"https://www.example.com/"}]}
+who has the least KPI submitted domains -> {"intent":"metric","metric":"kpi_submitted","metricQuote":"KPI submitted","groupBy":"developer","groupByQuote":"who","sortBy":"count_asc","includeZero":true,"limit":10}
+average delay count per TL -> {"intent":"metric","metric":"total","metricQuote":"delay count","groupBy":"tl","groupByQuote":"per TL","aggregates":[{"fn":"avg","field":"delayedCount","quote":"average delay count"}]}
 how many tasks are blocked -> {"intent":"clarify","clarification":"There is no 'blocked' status. Which one do you mean?","options":["On-Hold","Currently in delay","Pending"]}
 
 Today is ${today}.`;

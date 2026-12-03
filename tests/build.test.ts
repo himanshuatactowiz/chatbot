@@ -113,4 +113,56 @@ describe('pipelines', () => {
     assert.equal(p.at(-1)?.['$project']?.name, 1);
     assert.deepEqual(p.at(-2), { $limit: 300 });
   });
+  it('supports exclusion filters (op: ne)', () => {
+    const p = buildPipeline(q('open', { filters: [{ dim: 'status', label: 'Status', path: 'status', kind: 'enum', op: 'ne', values: ['On-Hold'], shown: ['On-Hold'] }] }), undefined);
+    assert.ok(p.some((s) => JSON.stringify(s) === JSON.stringify({ $match: { status: { $ne: 'On-Hold' } } })));
+  });
+  it('groups by timeBucket chronologically', () => {
+    const p = buildPipeline(q('tasks', { timeBucket: { unit: 'month', field: DATE_FIELDS.tasks['created']! } }), undefined);
+    assert.ok(p.some((s) => JSON.stringify(s) === JSON.stringify({ $match: { createdAt: { $type: 'date' } } })));
+    const grp = p.find((s) => s['$group']);
+    assert.deepEqual(grp?.['$group']?._id, { $dateToString: { format: '%Y-%m', date: '$createdAt' } });
+    assert.deepEqual(p.at(-2), { $sort: { _id: 1 } });
+  });
+  it('builds sum measures and new collection pipelines', () => {
+    const work = buildPipeline(q('developer_work_time'), undefined);
+    const grp = work.find((s) => s['$group']);
+    assert.deepEqual(grp?.['$group']?.totalHours, { $sum: '$developerWork.totalTimeMs' });
+    const poc = buildPipeline(q('pocs', { show: 'list', sortBy: 'date_desc' }), undefined);
+    assert.deepEqual(poc[0], { $sort: { date: -1, _id: -1 } });
+    assert.equal(poc.at(-1)?.['$project']?.ProjectCode, 1);
+  });
+  it('supports numeric/exists/contains filters, dynamic aggregates, having, multi-groupBy, and count_asc', () => {
+    const m = getMetric('total')!;
+    const p = buildPipeline(q('total', {
+      filters: [
+        { dim: 'delayedCount', label: 'Times delayed', path: 'delayedCount', kind: 'number', op: 'gte', values: [2], shown: ['2'] },
+        { dim: 'targetDate', label: 'Target', path: 'targetDate', kind: 'date', op: 'exists', values: [false], shown: ['missing'] },
+      ],
+      groupBy: { id: 'tl', dim: dimsOf(m)['tl']! },
+      groupByExtra: [{ id: 'status', dim: dimsOf(m)['status']! }],
+      aggregates: [{ id: 'avg_delayedCount', label: 'AVG Times delayed', fn: 'avg', path: 'delayedCount' }],
+      having: [{ field: 'rows', label: 'count', op: 'gte', value: 5 }],
+      sortBy: 'count_asc',
+      limit: 10,
+    }), undefined);
+    assert.ok(p.some((s) => JSON.stringify(s) === JSON.stringify({ $match: { delayedCount: { $gte: 2 }, targetDate: null } })));
+    const grp = p.find((s) => s['$group']);
+    assert.deepEqual(grp?.['$group']?._id, { tl: '$_task.assignedToTL', status: '$status' });
+    assert.deepEqual(grp?.['$group']?.avg_delayedCount, { $avg: '$delayedCount' });
+    assert.ok(p.some((s) => JSON.stringify(s) === JSON.stringify({ $match: { rows: { $gte: 5 } } })));
+    assert.deepEqual(p.at(-2), { $sort: { rows: 1, _id: 1 } });
+    assert.deepEqual(p.at(-1), { $limit: 10 });
+  });
+  it('omits pipeline $limit when includeZero is true so runMetric can merge zero-count users', () => {
+    const m = getMetric('kpi_submitted')!;
+    const p = buildPipeline(q('kpi_submitted', {
+      groupBy: { id: 'developer', dim: dimsOf(m)['developer']! },
+      sortBy: 'count_asc',
+      includeZero: true,
+      limit: 5,
+    }), undefined);
+    assert.ok(!p.some((s) => '$limit' in s));
+    assert.deepEqual(p.at(-1), { $sort: { rows: 1, _id: 1 } });
+  });
 });
