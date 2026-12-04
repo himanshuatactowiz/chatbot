@@ -13,7 +13,6 @@ import type { Candidate, Item, Matched } from './match.js';
 import type { Reading } from './read.js';
 
 export const PickSchema = z.object({
-  intent: z.enum(['metric', 'clarify', 'unsupported']).catch('metric'),
   metric: z.string().default(''),
   metricItems: z.array(z.number().int()).default([]),
   filters: z.array(z.object({
@@ -22,8 +21,6 @@ export const PickSchema = z.object({
     value: z.string().default(''),
     op: z.enum(FILTER_OPS).catch('eq'),
   })).default([]),
-  clarification: z.string().default(''),
-  options: z.array(z.string()).default([]),
 });
 
 export type Choice = z.infer<typeof PickSchema>;
@@ -56,7 +53,6 @@ export function pickJsonSchema(metrics: string[], fields: string[]): Record<stri
   return {
     type: 'object',
     properties: {
-      intent: { type: 'string', enum: ['metric', 'clarify', 'unsupported'] },
       metric: { type: 'string', enum: ['', ...metrics] },
       metricItems: { type: 'array', items: { type: 'integer' } },
       filters: {
@@ -67,10 +63,8 @@ export function pickJsonSchema(metrics: string[], fields: string[]): Record<stri
           required: ['item', 'field', 'value'],
         },
       },
-      clarification: str,
-      options: { type: 'array', items: str },
     },
-    required: ['intent', 'metric', 'metricItems', 'filters'],
+    required: ['metric', 'metricItems', 'filters'],
   };
 }
 
@@ -89,7 +83,7 @@ How to fill:
 - a project code: field project, value = the code.
 - an item marked NOT: op "ne".
 - Choose only what the items say: no filter without an item, no item used twice.
-- intent "clarify" with a short question and 2-4 candidate labels as options, only when two candidates fit an item equally well and they count different things. "unsupported" only when nothing fits the question at all.`;
+- Always choose: the candidates are listed best first, and code asks the user when nothing fits.`;
 }
 
 const cand = (c: Candidate): string => {

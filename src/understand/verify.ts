@@ -46,11 +46,6 @@ function pickDim(cands: Matched['breakdown'][number], dims: Record<string, Dimen
 
 export function buildForm(choice: Choice, reading: Reading, matched: Matched, previous?: Form): Verified {
   const fixes: string[] = [];
-  if (choice.intent === 'clarify') {
-    return { form: { ...emptyForm('clarify'), clarification: choice.clarification, options: choice.options.slice(0, 4) }, fixes };
-  }
-  if (choice.intent === 'unsupported') return { form: emptyForm('unsupported'), fixes };
-
   const changing = reading.followUp === 'change_previous' && previous?.intent === 'metric';
   const f: Form = changing ? structuredClone(previous) : emptyForm('metric');
   f.intent = 'metric';

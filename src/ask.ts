@@ -238,6 +238,9 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
     fixes.push('listed the previous answer');
     return checked();
   }
+  if (reading.followUp === 'list_previous') {
+    return result('clarify', { answer: messageAnswer('clarify', "I don't have an earlier answer to list here. Which items should I list (for example \"list the domains in QA Running\")?") });
+  }
   if (reading.kind === 'details') { form = recordsForm(reading); return checked(); }
   if (reading.kind === 'search') { form = emptyForm('search'); return checked(); }
   if (reading.kind === 'other') { form = emptyForm('unsupported'); return checked(); }
