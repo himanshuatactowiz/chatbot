@@ -195,7 +195,11 @@ export class Matcher {
     const items: Item[] = [];
     conds.forEach((c, i) => {
       const ranked = this.scored(condVecs[i] ?? [], all, (e) => (e.kind === 'date' ? timed : e.kind !== 'field' || Boolean(e.open)));
-      items.push({ n: items.length + 1, source: 'condition', text: c.meaning, negated: c.negated, candidates: conditionCandidates(ranked, relevant, opts.coverMargin ?? 0) });
+      const candidates = conditionCandidates(ranked, relevant, opts.coverMargin ?? 0);
+      // The condition is the date word the reading already named ("completed" with which: completed): the period
+      // covers it, so it is not offered to pick, where a metric named like it ("completed after target") would win.
+      if (t.which && candidates.some((cd) => cd.entry.kind === 'date' && cd.entry.id === t.which)) return;
+      items.push({ n: items.length + 1, source: 'condition', text: c.meaning, negated: c.negated, candidates });
     });
     for (const p of people) {
       items.push({

@@ -10,7 +10,7 @@ import type { MetricQuery } from '../src/understand/check.js';
 import { FormSchema } from '../src/understand/form.js';
 import { buildEntries, Matcher, unmatched, type Embedder } from '../src/understand/match.js';
 import { datesIn, rangePeriod, resolvePeriod } from '../src/understand/periods.js';
-import { emptyReading, readSystemPrompt } from '../src/understand/read.js';
+import { emptyReading, readingJsonSchema, readSystemPrompt } from '../src/understand/read.js';
 import { decidable, itemChoices, metricChoices, pickJsonSchema, pickSystemPrompt, pickUserPrompt } from '../src/understand/understand.js';
 
 const q = (id: string, extra: Partial<MetricQuery> = {}): MetricQuery => ({ metric: getMetric(id)!, filters: [], show: 'count', limit: 0, notes: [], ...extra });
@@ -89,6 +89,14 @@ describe('matching by meaning', () => {
   it('a condition nothing is close to is reported, not guessed', async () => {
     const m = await matcher.match(reading(['zzz qqq']));
     assert.deepEqual(unmatched(m, 0.3).map((i) => i.text), ['zzz qqq']);
+  });
+  it('a condition that is the date the reading named is covered by the period, not offered to pick', async () => {
+    const time = { period: 'last_month', from: '', to: '', which: 'created', perEach: '' as const };
+    const m = await matcher.match(reading(['created'], { time }));
+    assert.deepEqual(m.items, []);
+  });
+  it('the reading schema requires "things", so the unit check has something to compare', () => {
+    assert.ok((readingJsonSchema() as { required: string[] }).required.includes('things'));
   });
   it('the pick schema offers only the candidates of this question', async () => {
     const m = await matcher.match(reading(['status QA Running']));

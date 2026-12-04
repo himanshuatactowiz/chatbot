@@ -31,7 +31,7 @@ question
   -> pick             model: one required decision per item, from that item's own     src/understand/understand.ts
                       candidates or "none" (then the bot asks), and the metric
   -> verify           code: decisions -> form; list, grouping, ranking and period     src/understand/verify.ts
-                      set from the reading; one repair call for what is left
+                      set from the reading; a form that fails the checks is asked about
   -> check            form vs catalog; names/values resolved in the database          src/understand/check.ts
   -> route
        metric         build pipeline -> MongoDB -> template answer                     src/metrics/build.ts, run.ts

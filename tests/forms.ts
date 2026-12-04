@@ -1,12 +1,12 @@
 /**
  * Understanding accuracy, measured on the production path: every case question goes through understandQuestion
- * (src/ask.ts: hints -> model -> verify -> checks -> one repair), exactly as ask() runs it. Needs Ollama and MongoDB.
+ * (src/ask.ts: hints -> model -> verify -> checks, a failed check asks), exactly as ask() runs it. Needs Ollama and MongoDB.
  *
  * Scores, per bucket (split: tuned / heldout / paraphrase):
  *   form exact    every compared slot equals the expected form (tests/form-compare.ts)
  *   same answer   running the expected and the filled form gives the same result (tests/result-compare.ts), or
  *                 the filled form is one of the case's alsoAccept forms
- *   refused       the form still failed the checks after the repair ("I couldn't match…")
+ *   refused       the form failed the checks and nothing close could be offered ("I couldn't match…")
  *   clarified     the bot asked the user (ambiguous person, unknown value)
  *   error         an exception or timeout
  *   silent wrong  answered with data, and the result differs from the expected one (must never go up)

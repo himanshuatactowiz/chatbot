@@ -70,7 +70,7 @@ export function readingJsonSchema(): Record<string, unknown> {
       perGroup: { type: 'object', properties: { op: oneOf(['', 'gt', 'gte', 'lt', 'lte', 'eq']), value: { type: 'number' } } },
       followUp: oneOf(FOLLOW_UPS),
     },
-    required: ['kind', 'summary', 'action', 'conditions', 'followUp'],
+    required: ['kind', 'summary', 'action', 'things', 'conditions', 'followUp'],
   };
 }
 
@@ -84,7 +84,7 @@ FIELDS
 - kind: data (a number, list or breakdown, also of the domains of a named task: "list the domains of RD-652") | details (facts about one named task, website, person, POC or annotation: its dates, frequency, the developers or people on it) | search (what project texts say: descriptions, scope, requirements) | other (not about the TMS).
 - summary: the question rewritten as one clear sentence, typos fixed, follow-ups made complete (e.g. "count domains whose status is QA Running").
 - action: count | list ("list", "which", "show me", "give me the …", "what are those") | breakdown ("per X", "X wise", "by X", "who has the most").
-- things: what is counted or listed, in plain words (domains, tasks, people, QA rounds, escalations…). "Tasks" asked about a status means the same as domains.
+- things: always filled: what is counted or listed, in plain words (domains, tasks, people, QA rounds, escalations…); "websites" and "sites" are domains. "Tasks" asked about a status means the same as domains.
 - conditions: every condition the user puts on the things, one per item, as a short clean phrase with typos fixed: a status ("status QA Running"), a state ("currently in QA", "sent to QA", "assigned to a QA person", "R&D work", "delayed now"), a type or value ("feasible", "department R&D", "role Developer", "platform app"), a number ("delay count more than 2"). Not the things themselves, not names, not dates, not the breakdown. negated: true when the user excludes it ("not", "except", "without").
 - names: real people, project codes, websites, POCs or annotations written in the question, copied as written. as: how a person relates ("developer", "TL", "manager", "QA person", "reports to", "posted by", "assigned by"; empty if not said). Roles alone ("QA", "the TL", "developers") are conditions, not names.
 - time: period as one token (${PERIOD_HELP}) for one span of time ("last month", "in October 2026" = 2026-10, "this week"), or from/to as YYYY-MM-DD for "between A and B"; which: the date it applies to only if the question names it (created, completed, target/due, assigned, reopened, posted); perEach only to split the count into one row per day / week / month / year ("month by month", "per week", "daily", "monthly trend"). A single month is a period, never perEach.
@@ -107,6 +107,7 @@ how many POC tasks are there -> {"kind":"data","summary":"count tasks whose task
 how many tasks were created last month -> {"kind":"data","summary":"count tasks created last month","action":"count","things":"tasks","time":{"period":"last_month","which":"created"},"followUp":"new"}
 status wise domains assigned in October 2026 -> {"kind":"data","summary":"count domains assigned in October 2026 per status","action":"breakdown","things":"domains","time":{"period":"2026-10","which":"assigned"},"breakdownBy":["status"],"followUp":"new"}
 tasks created month by month -> {"kind":"data","summary":"count tasks created per month","action":"breakdown","things":"tasks","time":{"which":"created","perEach":"month"},"followUp":"new"}
+how many websites has Rahul Shah finished late -> {"kind":"data","summary":"count domains developer Rahul Shah submitted late","action":"count","things":"domains","conditions":[{"meaning":"submitted late"}],"names":[{"kind":"person","text":"Rahul Shah","as":"developer"}],"followUp":"new"}
 which developer has the most domains -> {"kind":"data","summary":"the developer with the most domains","action":"breakdown","things":"domains","breakdownBy":["developer"],"ranking":{"order":"most","top":1},"followUp":"new"}
 list all domains of RD-652 -> {"kind":"data","summary":"list the domains of task RD-652","action":"list","things":"domains","names":[{"kind":"project","text":"RD-652"}],"followUp":"new"}
 what is the target date of RD-655 -> {"kind":"details","summary":"details of task RD-655","action":"count","names":[{"kind":"project","text":"RD-655"}],"followUp":"new"}

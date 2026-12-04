@@ -139,6 +139,13 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
   const groupIds = [...new Set(groups.filter(Boolean))];
   if (groupIds.length || !changing) { f.groupBy = groupIds[0] ?? ''; f.groupByExtra = groupIds.slice(1); }
   else if (f.groupBy && !dims[f.groupBy]) { fixes.push(`previous groupBy ${f.groupBy} is not on ${metric.id}`); f.groupBy = ''; f.groupByExtra = []; }
+  // A breakdown by a field a filter holds to one value has one row: "how many did Ajay submit" is not per developer.
+  const single = (field: string): boolean => f.filters.filter((x) => x.field === field).length === 1 && f.filters.some((x) => x.field === field && x.op === 'eq');
+  const kept = [f.groupBy, ...f.groupByExtra].filter((g) => {
+    if (g && single(g)) { fixes.push(`dropped breakdown by ${g}: a filter holds it to one value`); return false; }
+    return Boolean(g);
+  });
+  f.groupBy = kept[0] ?? ''; f.groupByExtra = kept.slice(1);
   // perEach splits a breakdown into days / months…; a plain count with only "per month" and no month is asked about.
   const t = reading.time;
   const perEach = reading.action === 'breakdown' || f.groupBy ? t.perEach : '';

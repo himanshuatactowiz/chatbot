@@ -43,7 +43,7 @@ describe('buildForm: one decision per item', () => {
     assert.ok(v.fixes.some((f) => f.includes('replaced by qa_running')));
   });
 
-  it('two items choosing different metrics is a problem for the one repair', () => {
+  it('two items choosing different metrics is a problem (the user is asked)', () => {
     const terminated = item(2, 'terminated', [metric('terminated'), value('status', 'Terminated')]);
     const v = buildForm(choice('', { 1: 'metric:qa_running', 2: 'metric:terminated' }), reading(), matched([QA_RUNNING, terminated]));
     assert.match(v.problem ?? '', /only one metric/);
@@ -142,6 +142,14 @@ describe('buildForm: the reading decides list, grouping, ranking and period', ()
     const v = buildForm(choice('kpi_submitted'), reading({ action: 'breakdown', breakdownBy: ['who'], ranking: { order: 'least', top: 10 } }), m);
     assert.equal(v.form.groupBy, 'developer');
     assert.deepEqual([v.form.sortBy, v.form.includeZero, v.form.limit, v.form.show], ['count_asc', true, 10, 'count']);
+  });
+  it('a breakdown by a field a filter holds to one value is dropped', () => {
+    const ajay = item(1, 'Ajay Chauhan', [field('developer')], { source: 'name', nameKind: 'person', name: 'Ajay Chauhan' });
+    const m = matched([ajay], { breakdown: [[c(field('developer'))]] });
+    const v = buildForm(choice('submitted_delayed', { 1: { use: 'field:developer', value: 'Ajay Chauhan' } }), reading({ breakdownBy: ['person'] }), m);
+    assert.deepEqual(v.form.filters.map((x) => x.field), ['developer']);
+    assert.equal(v.form.groupBy, '');
+    assert.ok(v.fixes.some((f) => f.includes('dropped breakdown by developer')));
   });
   it('period tokens are validated; invalid ones dropped', () => {
     const ok = buildForm(choice('tasks'), reading({ time: time({ period: '2026-03', which: 'created' }) }), none).form;

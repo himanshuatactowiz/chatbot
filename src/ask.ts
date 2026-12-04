@@ -2,7 +2,7 @@
  * The whole question -> answer flow, as one plain function:
  *
  *   understandQuestion: read (model: the intent) -> match (code: candidates by meaning) -> pick (model: metric and
- *                       filters from the candidates) -> verify + check (code), one repair
+ *                       filters from the candidates) -> verify + check (code); a failed check asks the user
  *   then:               run (MongoDB) -> answer (templates)
  *
  * The choice goes back to the model once if it was wrong. Ambiguous questions get a clarifying question;
@@ -44,7 +44,7 @@ export interface AskResult {
   answer: Answer;
   form?: Form;
   reading?: Reading;
-  /** Model calls used (read + pick, + 1 repair). */
+  /** Model calls used (read + pick). */
   attempts: number;
   /** Problems found in the forms the model wrote (for the log). */
   problems: string[];
@@ -183,12 +183,12 @@ export interface Understood {
   /**
    * ok: the form passed the checks and will be answered (it may itself be a clarify / unsupported form);
    * clarify: the question names an ambiguous person or an unknown value, or nothing in the catalog means what it says;
-   * refused: the form still failed the checks after the repair (answer says "I couldn't match…").
+   * refused: the form failed the checks and there was nothing close to offer (answer says "I couldn't match…").
    */
   outcome: 'ok' | 'clarify' | 'refused';
   /** The reply for clarify / refused. */
   answer?: Answer;
-  /** Model calls used (read + pick, + 1 repair). */
+  /** Model calls used (read + pick). */
   attempts: number;
   problems: string[];
   fixes: string[];
@@ -209,7 +209,7 @@ function closest(m: Matched, items = m.items): string[] {
 /**
  * Question -> checked form, intent first:
  *   read (model: what the user wants, in plain terms) -> match (code: catalog entries close in meaning)
- *   -> pick (model: metric and filters, only from those candidates) -> verify + check (code), one repair.
+ *   -> pick (model: metric and filters, only from those candidates) -> verify + check (code); a failed check asks the user.
  * Used by ask() and by tests/forms.ts, so the runner measures exactly what production does.
  */
 export async function understandQuestion(ctx: Context, question: string, opts: UnderstandOptions = {}): Promise<Understood> {
@@ -262,44 +262,37 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   opts.onStatus?.('choosing what to count…');
   const input: PickInput = { question, reading, matched, previous: opts.previous };
   const found = matched;
-  let choice = await pick(cfg, input, opts.signal, onCall);
+  const choice = await pick(cfg, input, opts.signal, onCall);
   choices.push(choice);
-  for (let attempt = 1; ; attempt++) {
-    try {
-      const v = buildForm(choice, reading, found, opts.previous?.form);
-      fixes.push(...v.fixes);
-      form = v.form;
-      // The model says nothing it was offered means an item: ask, as when nothing came close.
-      if (v.unclear?.length) {
-        logUnanswered(question, form);
-        const first = v.unclear[0];
-        const options = closest(found, v.unclear);
-        if (options.length) return result('clarify', { answer: clarifyAnswer(`I'm not sure what you mean by "${first?.text ?? question}". Which of these?`, options) });
-        return result('refused', { answer: messageAnswer('unsupported', `I don't know "${first?.text ?? question}", so I won't guess. ${CAN_DO}`) });
-      }
-      if (v.ask) return result('clarify', { answer: clarifyAnswer(v.ask.question, v.ask.options) });
-      if (v.problem) throw new FormProblem(v.problem);
-      return result('ok', { query: await checkFilled(ctx, form, groundText, hints) });
-    } catch (e) {
-      const fixable = e instanceof FormProblem || (e instanceof UnknownValueError && form.intent === 'metric');
-      if (fixable) problems.push(`attempt ${attempt}: ${(e as Error).message}`);
-      if (fixable && attempt < 2) {
-        opts.onStatus?.('checking the question again…');
-        choice = await pick(cfg, { ...input, repair: { pick: choice, problem: (e as Error).message } }, opts.signal, onCall);
-        choices.push(choice);
-        continue;
-      }
-      const userError = userErrorAnswer(e);
-      if (userError) return result('clarify', { answer: userError });
-      if (e instanceof FormProblem) {
-        logUnanswered(question, form);
-        // Ask instead of refusing: the user picks among the closest entries, the bot never guesses.
-        const options = closest(found);
-        if (options.length) return result('clarify', { answer: clarifyAnswer("I'm not sure which number you mean. Which of these?", options) });
-        return result('refused', { answer: messageAnswer('unsupported', `I couldn't match that question to something I can count reliably, so I won't guess. ${CAN_DO}`) });
-      }
-      throw e;
+  // No repair call: in the 2026-12-04 eval a second pick fixed 3 of 12 forms and turned 5 into a wrong answer. A form
+  // that fails the checks is asked about instead.
+  try {
+    const v = buildForm(choice, reading, found, opts.previous?.form);
+    fixes.push(...v.fixes);
+    form = v.form;
+    // The model says nothing it was offered means an item: ask, as when nothing came close.
+    if (v.unclear?.length) {
+      logUnanswered(question, form);
+      const first = v.unclear[0];
+      const options = closest(found, v.unclear);
+      if (options.length) return result('clarify', { answer: clarifyAnswer(`I'm not sure what you mean by "${first?.text ?? question}". Which of these?`, options) });
+      return result('refused', { answer: messageAnswer('unsupported', `I don't know "${first?.text ?? question}", so I won't guess. ${CAN_DO}`) });
     }
+    if (v.ask) return result('clarify', { answer: clarifyAnswer(v.ask.question, v.ask.options) });
+    if (v.problem) throw new FormProblem(v.problem);
+    return result('ok', { query: await checkFilled(ctx, form, groundText, hints) });
+  } catch (e) {
+    if (e instanceof FormProblem || (e instanceof UnknownValueError && form.intent === 'metric')) problems.push((e as Error).message);
+    const userError = userErrorAnswer(e);
+    if (userError) return result('clarify', { answer: userError });
+    if (e instanceof FormProblem) {
+      logUnanswered(question, form);
+      // Ask instead of refusing: the user picks among the closest entries, the bot never guesses.
+      const options = closest(found);
+      if (options.length) return result('clarify', { answer: clarifyAnswer("I'm not sure which number you mean. Which of these?", options) });
+      return result('refused', { answer: messageAnswer('unsupported', `I couldn't match that question to something I can count reliably, so I won't guess. ${CAN_DO}`) });
+    }
+    throw e;
   }
 }
 

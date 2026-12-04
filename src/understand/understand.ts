@@ -36,7 +36,6 @@ export interface PickInput {
   reading: Reading;
   matched: Matched;
   previous?: { question: string; form: Form } | undefined;
-  repair?: { pick: Choice; problem: string } | undefined;
 }
 
 /** The key a candidate is chosen by: "metric:on_hold", "status=QA Running", "field:region", "date:created". */
@@ -138,7 +137,6 @@ export function pickUserPrompt(input: PickInput): string {
   const items = decidable(input.matched);
   lines.push('ITEMS');
   lines.push(items.length ? items.map(itemLine).join('\n') : '(none: choose only the metric, from the summary)');
-  if (input.repair) lines.push(`Your choice was ${JSON.stringify(input.repair.pick)} and it has a problem: ${input.repair.problem} Choose again.`);
   return lines.join('\n');
 }
 
@@ -148,7 +146,7 @@ export async function pick(cfg: Config, input: PickInput, signal?: AbortSignal, 
     { role: 'user', content: pickUserPrompt(input) },
   ];
   const schema = pickJsonSchema(metricChoices(input), decidable(input.matched));
-  const raw = await chatJson(cfg, messages, schema, signal, onCall, input.repair ? 'repair' : 'pick');
+  const raw = await chatJson(cfg, messages, schema, signal, onCall, 'pick');
   const parsed = PickSchema.safeParse(raw);
   if (!parsed.success) throw new Error(`The model's choice did not match the schema: ${parsed.error.message.slice(0, 300)}`);
   return parsed.data;
