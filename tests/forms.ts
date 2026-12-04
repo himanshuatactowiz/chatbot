@@ -27,6 +27,7 @@ import { closeDb, connectDb } from '../src/db.js';
 import { checkOllama, modelInfo, type CallTiming } from '../src/llm.js';
 import { Refs } from '../src/refs.js';
 import { compactForm, FormSchema, type Form } from '../src/understand/form.js';
+import { candidateKey } from '../src/understand/understand.js';
 import { CASES_FILE, casesHash, loadCases, SPLITS, type Split } from './cases.js';
 import { FORM_FIELDS as FIELDS, resolveRecordKeys, wrongFields } from './form-compare.js';
 import { resultKey } from './result-compare.js';
@@ -81,6 +82,8 @@ interface CaseOutcome {
   outcome: Outcome; exact: boolean; sameAnswer: boolean | 'n/a'; silentWrong: boolean; wrong: string[];
   want: Record<string, unknown>; got?: Record<string, unknown>; problems: string[]; fixes: string[];
   seconds: number; calls: CallTiming[]; error?: string;
+  /** Why it came out this way: what the model read, the candidates code found per item, and each choice the model made. */
+  reading?: Understood['reading']; items?: { n: number; text: string; candidates: string[] }[]; choices?: Understood['choices'];
 }
 const results: CaseOutcome[] = [];
 
@@ -114,6 +117,9 @@ for (const c of cases) {
     id: c.id, split: c.split, q: c.q, outcome, exact, sameAnswer, silentWrong: answeredWithData && sameAnswer === false, wrong,
     want: compactForm(want), ...(got ? { got: compactForm(got) } : {}), problems: u?.problems ?? [], fixes: u?.fixes ?? [],
     seconds, calls: u?.calls ?? [], ...(error ? { error } : {}),
+    ...(u?.reading ? { reading: u.reading } : {}),
+    ...(u?.matched ? { items: u.matched.items.map((i) => ({ n: i.n, text: i.text, candidates: i.candidates.map((x) => `${candidateKey(x.entry)} ${x.score.toFixed(3)}`) })) } : {}),
+    ...(u?.choices.length ? { choices: u.choices } : {}),
   };
   results.push(r);
   const tag = exact ? 'OK   ' : r.silentWrong ? 'WRONG' : outcome === 'ok' ? (sameAnswer === true ? 'SAME ' : 'MISS ') : outcome.toUpperCase().padEnd(5).slice(0, 5);

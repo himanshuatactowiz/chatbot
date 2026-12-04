@@ -25,7 +25,7 @@ import { emptyForm, type Form } from './understand/form.js';
 import { findHints, type Hints } from './understand/hints.js';
 import { matcherFor, unmatched, type Matched } from './understand/match.js';
 import { read, type Reading } from './understand/read.js';
-import { pick, type PickInput } from './understand/understand.js';
+import { pick, type Choice, type PickInput } from './understand/understand.js';
 import { buildForm, listPrevious, recordsForm } from './understand/verify.js';
 
 export interface Context { db: Db; refs: Refs; docs: () => readonly StoredDoc[] }
@@ -193,6 +193,9 @@ export interface Understood {
   problems: string[];
   fixes: string[];
   calls: CallTiming[];
+  /** The candidates code found (step 2) and the model's choice on each attempt (step 3), for logs. */
+  matched?: Matched | undefined;
+  choices: Choice[];
 }
 
 export interface UnderstandOptions { previous?: Previous | undefined; signal?: AbortSignal | undefined; onStatus?: ((text: string) => void) | undefined }
@@ -217,11 +220,13 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   const fixes: string[] = [];
   const calls: CallTiming[] = [];
   const onCall = (t: CallTiming): void => { calls.push(t); };
+  const choices: Choice[] = [];
+  let matched: Matched | undefined;
   opts.onStatus?.('understanding the question…');
   const reading = await read(cfg, { question, previous: opts.previous }, opts.signal, onCall);
   let form: Form = emptyForm('unsupported');
   const result = (outcome: Understood['outcome'], extra: { query?: MetricQuery | undefined; answer?: Answer } = {}): Understood =>
-    ({ form, reading, hints, outcome, attempts: calls.length, problems, fixes, calls, ...extra });
+    ({ form, reading, hints, outcome, attempts: calls.length, problems, fixes, calls, matched, choices, ...extra });
   const checked = async (): Promise<Understood> => {
     try {
       return result('ok', { query: await checkFilled(ctx, form, groundText, hints) });
@@ -245,7 +250,7 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   if (reading.kind === 'search') { form = emptyForm('search'); return checked(); }
   if (reading.kind === 'other') { form = emptyForm('unsupported'); return checked(); }
 
-  const matched = await matcherFor(cfg).match(reading);
+  matched = await matcherFor(cfg).match(reading, { coverMargin: cfg.coverMargin, unitMargin: cfg.unitMargin });
   const lost = unmatched(matched, cfg.minScore);
   if (lost.length) {
     const options = closest(matched, lost);
@@ -256,20 +261,32 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
 
   opts.onStatus?.('choosing what to count…');
   const input: PickInput = { question, reading, matched, previous: opts.previous };
+  const found = matched;
   let choice = await pick(cfg, input, opts.signal, onCall);
+  choices.push(choice);
   for (let attempt = 1; ; attempt++) {
     try {
-      const v = buildForm(choice, reading, matched, opts.previous?.form);
+      const v = buildForm(choice, reading, found, opts.previous?.form);
       fixes.push(...v.fixes);
       form = v.form;
+      // The model says nothing it was offered means an item: ask, as when nothing came close.
+      if (v.unclear?.length) {
+        logUnanswered(question, form);
+        const first = v.unclear[0];
+        const options = closest(found, v.unclear);
+        if (options.length) return result('clarify', { answer: clarifyAnswer(`I'm not sure what you mean by "${first?.text ?? question}". Which of these?`, options) });
+        return result('refused', { answer: messageAnswer('unsupported', `I don't know "${first?.text ?? question}", so I won't guess. ${CAN_DO}`) });
+      }
+      if (v.ask) return result('clarify', { answer: clarifyAnswer(v.ask.question, v.ask.options) });
       if (v.problem) throw new FormProblem(v.problem);
       return result('ok', { query: await checkFilled(ctx, form, groundText, hints) });
     } catch (e) {
       const fixable = e instanceof FormProblem || (e instanceof UnknownValueError && form.intent === 'metric');
-      if (fixable) problems.push((e as Error).message);
+      if (fixable) problems.push(`attempt ${attempt}: ${(e as Error).message}`);
       if (fixable && attempt < 2) {
         opts.onStatus?.('checking the question again…');
         choice = await pick(cfg, { ...input, repair: { pick: choice, problem: (e as Error).message } }, opts.signal, onCall);
+        choices.push(choice);
         continue;
       }
       const userError = userErrorAnswer(e);
@@ -277,7 +294,7 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
       if (e instanceof FormProblem) {
         logUnanswered(question, form);
         // Ask instead of refusing: the user picks among the closest entries, the bot never guesses.
-        const options = closest(matched);
+        const options = closest(found);
         if (options.length) return result('clarify', { answer: clarifyAnswer("I'm not sure which number you mean. Which of these?", options) });
         return result('refused', { answer: messageAnswer('unsupported', `I couldn't match that question to something I can count reliably, so I won't guess. ${CAN_DO}`) });
       }

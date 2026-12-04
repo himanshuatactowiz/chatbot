@@ -11,7 +11,7 @@ import { FormSchema } from '../src/understand/form.js';
 import { buildEntries, Matcher, unmatched, type Embedder } from '../src/understand/match.js';
 import { datesIn, rangePeriod, resolvePeriod } from '../src/understand/periods.js';
 import { emptyReading, readSystemPrompt } from '../src/understand/read.js';
-import { fieldChoices, metricChoices, pickJsonSchema, pickSystemPrompt, pickUserPrompt } from '../src/understand/understand.js';
+import { decidable, itemChoices, metricChoices, pickJsonSchema, pickSystemPrompt, pickUserPrompt } from '../src/understand/understand.js';
 
 const q = (id: string, extra: Partial<MetricQuery> = {}): MetricQuery => ({ metric: getMetric(id)!, filters: [], show: 'count', limit: 0, notes: [], ...extra });
 
@@ -94,10 +94,14 @@ describe('matching by meaning', () => {
     const m = await matcher.match(reading(['status QA Running']));
     const input = { question: 'list the tasks in qa running', reading: reading(['status QA Running']), matched: m };
     const metrics = metricChoices(input);
-    const s = pickJsonSchema(metrics, fieldChoices(m)) as { properties: Record<string, { enum?: string[] }> };
+    const s = pickJsonSchema(metrics, decidable(m)) as { properties: Record<string, { enum?: string[]; required?: string[]; properties?: Record<string, { properties: Record<string, { enum?: string[] }> }> }> };
     assert.ok(metrics.includes('qa_running'));
     assert.ok(metrics.length < METRIC_IDS.length);
     assert.deepEqual(s.properties['metric']?.enum, ['', ...metrics]);
+    // Every item must be decided, only from its own candidates or "none".
+    assert.deepEqual(s.properties['items']?.required, ['1']);
+    assert.deepEqual(s.properties['items']?.properties?.['1']?.properties['use']?.enum, itemChoices(m.items[0]!));
+    assert.equal(itemChoices(m.items[0]!).at(-1), 'none');
     assert.match(pickUserPrompt(input), /1\. "status QA Running"/);
     assert.ok(DIM_IDS.length > 0);
   });

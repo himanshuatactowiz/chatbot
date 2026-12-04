@@ -1,103 +1,161 @@
 /**
- * Unit tests for the structural checks (src/understand/verify.ts): every item of the reading is used exactly once,
- * and list / grouping / ranking / period come from the reading. No database, no model, no word matching.
+ * Unit tests for the structural checks (src/understand/verify.ts): every item of the reading has one decision from its
+ * own candidates, and list / grouping / ranking / period come from the reading. No database, no model, no word matching.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { emptyForm, FormSchema } from '../src/understand/form.js';
 import type { Candidate, Entry, Item, Matched } from '../src/understand/match.js';
 import { emptyReading, type Reading } from '../src/understand/read.js';
-import { PickSchema, type Choice } from '../src/understand/understand.js';
+import { PickSchema, type Choice, type Decision } from '../src/understand/understand.js';
 import { buildForm, listPrevious, recordsForm } from '../src/understand/verify.js';
 
 const c = (entry: Entry, score = 0.8): Candidate => ({ entry, score });
 const metric = (id: string, label = id): Entry => ({ kind: 'metric', id, label, text: label });
 const value = (id: string, v: string): Entry => ({ kind: 'value', id, value: v, label: `${id}: ${v}`, text: v });
 const field = (id: string, dimKind: Entry['dimKind'] = 'user'): Entry => ({ kind: 'field', id, label: id, dimKind, text: id });
+const date = (id: string): Entry => ({ kind: 'date', id, label: `${id} date`, text: id });
 
 const item = (n: number, text: string, candidates: Entry[], extra: Partial<Item> = {}): Item =>
   ({ n, source: 'condition', text, negated: false, candidates: candidates.map((e) => c(e)), ...extra });
-const matched = (items: Item[], extra: Partial<Matched> = {}): Matched => ({ items, metrics: [c(metric('total'))], breakdown: [], measure: [], ...extra });
-const choice = (x: Partial<Choice>): Choice => PickSchema.parse(x);
+const matched = (items: Item[], extra: Partial<Matched> = {}): Matched => ({ items, metrics: [c(metric('total'))], breakdown: [], measure: [], units: {}, ...extra });
+/** A choice: the metric, and per item number the candidate key it uses (value / op optional). */
+const choice = (metricId: string, uses: Record<number, string | Partial<Decision>> = {}): Choice => PickSchema.parse({
+  metric: metricId,
+  items: Object.fromEntries(Object.entries(uses).map(([n, u]) => [n, typeof u === 'string' ? { use: u } : u])),
+});
 const reading = (x: Partial<Reading> = {}): Reading => emptyReading({ summary: 's', ...x });
+const time = (x: Partial<Reading['time']>): Reading['time'] => ({ period: '', from: '', to: '', which: '', perEach: '', ...x });
 
 const QA_RUNNING = item(1, 'status QA Running', [metric('qa_running'), metric('in_qa_now'), value('qaPersonAssigned', 'yes')]);
 
-describe('buildForm: each item used exactly once', () => {
-  it('a filter with no item is dropped (no invented "assigned to QA")', () => {
-    const v = buildForm(choice({ metric: 'qa_running', metricItems: [1], filters: [{ item: 9, field: 'qaPersonAssigned', value: 'yes', op: 'eq' }] }), reading(), matched([QA_RUNNING]));
-    assert.deepEqual(v.form.filters, []);
-    assert.equal(v.problem, undefined);
-    assert.ok(v.fixes.some((f) => f.includes('no item 9')));
-  });
-
-  it('an item already used by the metric cannot also be a filter', () => {
-    const v = buildForm(choice({ metric: 'qa_running', metricItems: [1], filters: [{ item: 1, field: 'qaPersonAssigned', value: 'yes', op: 'eq' }] }), reading(), matched([QA_RUNNING]));
-    assert.deepEqual(v.form.filters, []);
-    assert.ok(v.fixes.some((f) => f.includes('already used')));
-  });
-
-  it('a filter field must be one of its item\'s candidates', () => {
-    const v = buildForm(choice({ metric: 'total', filters: [{ item: 1, field: 'developer', value: 'QA', op: 'eq' }] }), reading(), matched([QA_RUNNING]));
-    assert.deepEqual(v.form.filters, []);
-    assert.match(v.problem ?? '', /item 1 "status QA Running" is not used/);
-  });
-
-  it('an item the chosen metric stands for counts as used even if not listed', () => {
-    const v = buildForm(choice({ metric: 'qa_running' }), reading(), matched([QA_RUNNING]));
+describe('buildForm: one decision per item', () => {
+  it('an item chosen as the metric sets the metric', () => {
+    const v = buildForm(choice('', { 1: 'metric:qa_running' }), reading(), matched([QA_RUNNING]));
     assert.equal(v.problem, undefined);
     assert.equal(v.form.metric, 'qa_running');
+    assert.deepEqual(v.form.filters, []);
   });
 
-  it('an unused item is a problem for the one repair', () => {
-    const delayed = item(2, 'assigned to a QA person', [value('qaPersonAssigned', 'yes')]);
-    const v = buildForm(choice({ metric: 'qa_running', metricItems: [1] }), reading(), matched([QA_RUNNING, delayed]));
-    assert.match(v.problem ?? '', /item 2/);
+  it('the metric an item chose wins over a different top-level metric', () => {
+    const v = buildForm(choice('total', { 1: 'metric:qa_running' }), reading(), matched([QA_RUNNING]));
+    assert.equal(v.form.metric, 'qa_running');
+    assert.ok(v.fixes.some((f) => f.includes('replaced by qa_running')));
   });
 
-  it('bool values come from the candidate; negated items become "ne"', () => {
+  it('two items choosing different metrics is a problem for the one repair', () => {
+    const terminated = item(2, 'terminated', [metric('terminated'), value('status', 'Terminated')]);
+    const v = buildForm(choice('', { 1: 'metric:qa_running', 2: 'metric:terminated' }), reading(), matched([QA_RUNNING, terminated]));
+    assert.match(v.problem ?? '', /only one metric/);
+  });
+
+  it('"none" for an item asks the user instead of guessing (unknown status)', () => {
+    const xyzzy = item(1, 'status xyzzy', [metric('in_qa_now'), value('status', 'Reopened')]);
+    const v = buildForm(choice('total', { 1: 'none' }), reading(), matched([xyzzy]));
+    assert.deepEqual(v.unclear?.map((i) => i.text), ['status xyzzy']);
+  });
+
+  it('an item with no decision is treated as "none", never dropped', () => {
+    const app = item(1, 'platform app', [value('platform', 'app')]);
+    const v = buildForm(choice('total'), reading(), matched([app]));
+    assert.equal(v.unclear?.length, 1);
+  });
+
+  it('a value candidate becomes its filter; negated items become "ne"', () => {
     const sent = item(1, 'sent to QA', [value('qaReviewed', 'yes')], { negated: true });
-    const v = buildForm(choice({ metric: 'total', filters: [{ item: 1, field: 'qaReviewed', value: '', op: 'eq' }] }), reading(), matched([sent]));
+    const v = buildForm(choice('total', { 1: 'qaReviewed=yes' }), reading(), matched([sent]));
     assert.deepEqual(v.form.filters, [{ field: 'qaReviewed', value: 'yes', op: 'ne' }]);
   });
 
-  it('a person item fills a user field with the name', () => {
-    const rahul = item(1, 'Rahul Shah (developer)', [field('developer'), field('tl')], { source: 'name', nameKind: 'person' });
-    const v = buildForm(choice({ metric: 'on_hold', filters: [{ item: 1, field: 'developer', value: 'Rahul Shah', op: 'eq' }] }), reading(), matched([rahul]));
+  it('a field candidate takes the value written in the question, with its op', () => {
+    const delays = item(1, 'delayed more than 2 times', [field('delayedCount', 'number')]);
+    const v = buildForm(choice('total', { 1: { use: 'field:delayedCount', value: '2', op: 'gt' } }), reading(), matched([delays]));
+    assert.deepEqual(v.form.filters, [{ field: 'delayedCount', value: '2', op: 'gt' }]);
+  });
+
+  it('a field candidate with no value is a problem', () => {
+    const region = item(1, 'region', [field('region', 'enum')]);
+    assert.match(buildForm(choice('total', { 1: 'field:region' }), reading(), matched([region])).problem ?? '', /needs the value/);
+  });
+
+  it('a person item fills a user field with the name as written', () => {
+    const rahul = item(1, 'Rahul Shah (developer)', [field('developer'), field('tl')], { source: 'name', nameKind: 'person', name: 'Rahul Shah' });
+    const v = buildForm(choice('on_hold', { 1: { use: 'field:developer', value: 'rahul' } }), reading(), matched([rahul]));
     assert.deepEqual(v.form.filters, [{ field: 'developer', value: 'Rahul Shah', op: 'eq' }]);
     assert.equal(v.problem, undefined);
   });
 
+  it('a person field the metric lacks falls back to the item\'s next person field the metric has', () => {
+    const ajay = item(1, 'Ajay Chauhan (submitted by)', [field('submittedBy'), field('developer')], { source: 'name', nameKind: 'person', name: 'Ajay Chauhan' });
+    const v = buildForm(choice('submitted_on_time', { 1: 'field:submittedBy' }), reading(), matched([ajay]));
+    assert.deepEqual(v.form.filters, [{ field: 'developer', value: 'Ajay Chauhan', op: 'eq' }]);
+    assert.equal(v.problem, undefined);
+  });
+
+  it('a non-person field the metric lacks is a problem', () => {
+    const outcome = item(1, 'QA failed', [value('qaOutcome', 'QA Fail')]);
+    assert.match(buildForm(choice('total', { 1: 'qaOutcome=QA Fail' }), reading(), matched([outcome])).problem ?? '', /cannot be filtered by "qaOutcome"/);
+  });
+
   it('a status filter on a metric that sets status is dropped', () => {
     const it1 = item(1, 'terminated', [value('status', 'Terminated'), metric('terminated')]);
-    const v = buildForm(choice({ metric: 'on_hold', filters: [{ item: 1, field: 'status', value: 'Terminated', op: 'eq' }] }), reading(), matched([it1]));
+    const v = buildForm(choice('on_hold', { 1: 'status=Terminated' }), reading(), matched([it1]));
     assert.deepEqual(v.form.filters, []);
     assert.ok(v.fixes.some((f) => f.includes('redundant')));
   });
 
+  it('a project name with no candidates is not a decision', () => {
+    const site = item(1, 'bershka.com', [], { source: 'name', nameKind: 'website', name: 'bershka.com' });
+    const v = buildForm(choice('total'), reading(), matched([site]));
+    assert.equal(v.unclear, undefined);
+    assert.equal(v.problem, undefined);
+  });
+
   it('no metric is a problem', () => {
-    assert.match(buildForm(choice({}), reading(), matched([])).problem ?? '', /no metric/);
+    assert.match(buildForm(choice(''), reading(), matched([])).problem ?? '', /no metric/);
+  });
+});
+
+describe('buildForm: date items', () => {
+  it('a date item covers the item and sets the date the period is on', () => {
+    const created = item(1, 'created', [date('created'), metric('pocs')]);
+    const v = buildForm(choice('tasks', { 1: 'date:created' }), reading({ time: time({ period: 'last_month' }) }), matched([created]));
+    assert.equal(v.problem, undefined);
+    assert.deepEqual([v.form.period, v.form.dateField, v.form.filters.length], ['last_month', 'created', 0]);
+  });
+  it('a date the metric does not have keeps the default date', () => {
+    const posted = item(1, 'posted', [date('posted')]);
+    const v = buildForm(choice('tasks', { 1: 'date:posted' }), reading({ time: time({ period: 'last_month' }) }), matched([posted]));
+    assert.deepEqual([v.form.period, v.form.dateField], ['last_month', '']);
+    assert.ok(v.fixes.some((f) => f.includes('no posted date')));
   });
 });
 
 describe('buildForm: the reading decides list, grouping, ranking and period', () => {
   const none = matched([]);
   it('"list" lists, without the model choosing it', () => {
-    assert.equal(buildForm(choice({ metric: 'qa_running' }), reading({ action: 'list' }), none).form.show, 'list');
-    assert.equal(buildForm(choice({ metric: 'qa_running' }), reading({ action: 'count' }), none).form.show, 'count');
+    assert.equal(buildForm(choice('qa_running'), reading({ action: 'list' }), none).form.show, 'list');
+    assert.equal(buildForm(choice('qa_running'), reading({ action: 'count' }), none).form.show, 'count');
   });
   it('breakdown takes the first candidate field the metric has', () => {
     const m = matched([], { breakdown: [[c(field('nope')), c(field('developer')), c(field('tl'))]] });
-    const v = buildForm(choice({ metric: 'kpi_submitted' }), reading({ action: 'breakdown', breakdownBy: ['who'], ranking: { order: 'least', top: 10 } }), m);
+    const v = buildForm(choice('kpi_submitted'), reading({ action: 'breakdown', breakdownBy: ['who'], ranking: { order: 'least', top: 10 } }), m);
     assert.equal(v.form.groupBy, 'developer');
     assert.deepEqual([v.form.sortBy, v.form.includeZero, v.form.limit, v.form.show], ['count_asc', true, 10, 'count']);
   });
   it('period tokens are validated; invalid ones dropped', () => {
-    const ok = buildForm(choice({ metric: 'tasks' }), reading({ time: { period: '2026-03', from: '', to: '', which: 'created', bucket: '' } }), none).form;
+    const ok = buildForm(choice('tasks'), reading({ time: time({ period: '2026-03', which: 'created' }) }), none).form;
     assert.deepEqual([ok.period, ok.dateField], ['2026-03', 'created']);
-    const bad = buildForm(choice({ metric: 'open' }), reading({ time: { period: 'someday', from: '', to: '', which: '', bucket: '' } }), none);
+    const bad = buildForm(choice('open'), reading({ time: time({ period: 'someday' }) }), none);
     assert.equal(bad.form.period, '');
     assert.ok(bad.fixes.some((f) => f.includes('invalid period')));
+  });  it('perEach splits a breakdown; a plain count "per month" with no month is asked about', () => {
+    const split = buildForm(choice('tasks'), reading({ action: 'breakdown', time: time({ perEach: 'month' }) }), none);
+    assert.equal(split.form.timeBucket, 'month');
+    const asked = buildForm(choice('tasks'), reading({ action: 'count', time: time({ perEach: 'month' }) }), none);
+    assert.match(asked.ask?.question ?? '', /each month/);
+    const single = buildForm(choice('tasks'), reading({ action: 'count', time: time({ period: 'last_month', perEach: 'month' }) }), none);
+    assert.deepEqual([single.form.period, single.form.timeBucket, single.ask], ['last_month', '', undefined]);
   });
 });
 
@@ -108,13 +166,13 @@ describe('follow-ups', () => {
     assert.deepEqual([f.metric, f.show, f.filters.length], ['qa_running', 'list', 1]);
   });
   it('a change keeps the previous filters and metric unless replaced', () => {
-    const ajay = item(1, 'Ajay', [field('developer')], { source: 'name', nameKind: 'person' });
-    const v = buildForm(choice({ filters: [{ item: 1, field: 'developer', value: 'Ajay', op: 'eq' }] }), reading({ followUp: 'change_previous' }), matched([ajay]), prev);
+    const ajay = item(1, 'Ajay', [field('developer')], { source: 'name', nameKind: 'person', name: 'Ajay' });
+    const v = buildForm(choice('', { 1: 'field:developer' }), reading({ followUp: 'change_previous' }), matched([ajay]), prev);
     assert.equal(v.form.metric, 'qa_running');
     assert.deepEqual(v.form.filters.map((x) => x.field), ['rndWork', 'developer']);
   });
   it('a new question does not keep the previous filters', () => {
-    const v = buildForm(choice({ metric: 'on_hold' }), reading(), matched([]), prev);
+    const v = buildForm(choice('on_hold'), reading(), matched([]), prev);
     assert.deepEqual(v.form.filters, []);
   });
 });

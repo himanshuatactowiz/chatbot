@@ -61,7 +61,7 @@ const taskDims = (prefix: string): Record<string, Dimension> => ({
 
 export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
   domains: {
-    developer: { label: 'Developer', path: 'developers', kind: 'user', array: true },
+    developer: { label: 'Developer', path: 'developers', kind: 'user', array: true, hint: 'developer who submits it' },
     project: { label: 'Project', path: 'taskId', kind: 'task', hint: 'project code like RD-655' },
     status: { label: 'Status', path: 'status', kind: 'enum', values: DOMAIN_STATUSES },
     region: { label: 'Region', path: 'Region', kind: 'enum', hint: 'country, e.g. India' },
@@ -80,7 +80,7 @@ export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
       },
     },
     postedToClient: { label: 'Posted to client', path: 'postedToClient', kind: 'bool', hint: 'yes / no' },
-    postedBy: { label: 'Posted by', path: 'postedBy', kind: 'user' },
+    postedBy: { label: 'Posted by', path: 'postedBy', kind: 'user', hint: 'the sales person who posted the domain to the client' },
     qaSkipped: { label: 'QA skipped', path: 'qaSkipped', kind: 'bool', hint: 'yes / no' },
     rndWork: {
       label: 'R&D work', path: '_rndWork', kind: 'bool', compute: RND_WORK_STAGES, needsTask: true,
@@ -159,7 +159,7 @@ export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
     active: { label: 'Active', path: 'isActive', kind: 'bool', hint: 'yes / no' },
   },
   qadatas: {
-    qaPerson: { label: 'QA person', path: 'assignedTo', kind: 'user', array: true, hint: 'QA reviewer' },
+    qaPerson: { label: 'QA person', path: 'assignedTo', kind: 'user', array: true, hint: 'the QA reviewer who reviews the round and passes, fails or rejects it' },
     submittedBy: { label: 'Submitted by', path: 'submittedBy', kind: 'user', hint: 'developer who submitted for QA' },
     qaOutcome: {
       label: 'QA outcome', path: 'qaOutcome', kind: 'enum', values: QA_OUTCOMES,

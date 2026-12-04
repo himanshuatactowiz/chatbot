@@ -16,8 +16,8 @@ const ESCALATION_DIMS: Record<string, Dimension> = {
 export const TASK_METRICS: Metric[] = [
   {
     ...task, id: 'tasks', label: 'Tasks (projects)',
-    aliases: ['total tasks', 'total task', 'all tasks', 'projects', 'project codes', 'tasks per department', 'poc tasks', 'dashboard tasks', 'operations projects', 'tasks assigned', 'tasks created'],
-    description: 'Task records (one per project code), R&D and Operations. Date filter: the task assign date unless another date is named.',
+    aliases: ['total tasks', 'total task', 'all tasks', 'projects', 'project codes'],
+    description: 'Task records (one per project code), R&D and Operations: narrow them with filters (department, task type, industry, TL…). Date filter: the task assign date unless another date is named.',
     source: 'tasks collection',
     stages: [],
   },
@@ -59,7 +59,7 @@ export const TASK_METRICS: Metric[] = [
   {
     ...task, id: 'reopened_tasks', label: 'Reopened tasks',
     aliases: ['reopened projects', 'tasks with reopens', 'tasks created by reopen'],
-    description: 'Tasks that have been reopened (reopenCount > 0) or were created from a reopen.',
+    description: 'Tasks (projects, not domains) that have been reopened (reopenCount > 0) or were created from a reopen. Reopened domains are "Reopened".',
     source: 'backend/models/Task.js reopenCount / reopenReference',
     stages: [{ $match: { $or: [{ reopenCount: { $gt: 0 } }, { 'reopenReference.taskId': { $ne: null } }] } }],
   },
@@ -96,7 +96,7 @@ export const TASK_METRICS: Metric[] = [
 export const USER_METRICS: Metric[] = [
   {
     collection: 'users', defaultDate: 'created', unit: 'people', id: 'people', label: 'People',
-    aliases: ['people', 'users', 'employees', 'team members', 'developers', 'team leads', 'qa people', 'reports to', 'who reports'],
+    aliases: ['people', 'users', 'employees', 'team members', 'staff', 'reports to', 'who reports'],
     description: 'User accounts (active and inactive unless "active" is asked). Filter by role, designation, who they report to, or active.',
     source: 'users collection',
     stages: [],

@@ -23,6 +23,10 @@ export const ConfigSchema = z.object({
   /** Document search: records retrieved, minimum similarity, and characters of record text given to the model. */
   retrievalTopK: z.number().int().min(1).max(30).default(6),
   minScore: z.number().min(0).max(1).default(0.3),
+  /** Understanding: a metric this close to a condition's best candidate (cosine) is offered for it too. */
+  coverMargin: z.number().min(0).max(1).default(0.05),
+  /** Understanding: metrics whose unit is this far below the best match of what the question counts count other things. */
+  unitMargin: z.number().min(0).max(1).default(0.1),
   maxContextChars: z.number().int().min(1000).max(50000).default(6000),
 });
 

@@ -1,31 +1,37 @@
 /**
  * Step 4 of understanding, in code: turn the model's choice into the form, and check it by structure, not by words.
  *
- *  - Every item of the reading (a condition or a name) is used exactly once: by the metric, or by one filter whose
- *    field is one of that item's candidates. A filter with no item, or with an item already used, is dropped; an
- *    item nothing uses is a problem the model gets once to fix.
+ *  - Every item of the reading (a condition or a name) has one decision from its own candidates (the pick schema makes
+ *    that so): a metric, a filter, the date a period is on, or "none". An item decided "none" is asked about.
+ *  - Items that chose different metrics, or a filter the chosen metric does not have, are problems the model gets once
+ *    to fix; a person's field the metric lacks falls back to the item's next person field the metric has.
  *  - list or count, grouping, ranking, the measure and the period come from the reading, not from the model's choice.
  *  - A follow-up that changes the previous question starts from the previous form; one that lists it reuses it.
  */
-import { dimsOf, getMetric } from '../metrics/catalog.js';
-import { DATE_FIELDS } from '../metrics/dimensions.js';
+import { datesOf, dimsOf, getMetric } from '../metrics/catalog.js';
 import type { Dimension } from '../metrics/types.js';
 import { emptyForm, type Form } from './form.js';
-import type { Item, Matched } from './match.js';
+import type { Candidate, Item, Matched } from './match.js';
 import { rangePeriod, resolvePeriod } from './periods.js';
 import type { Reading } from './read.js';
-import type { Choice } from './understand.js';
+import { chosenCandidate, decidable, NONE, type Choice, type Decision } from './understand.js';
 
 type Filter = Form['filters'][number];
 
-export interface Verified { form: Form; fixes: string[]; problem?: string }
+export interface Verified {
+  form: Form;
+  fixes: string[];
+  /** The model filled the choice wrongly: sent back to it once. */
+  problem?: string;
+  /** Items the model said no candidate means: the user is asked which entry they mean. */
+  unclear?: Item[];
+  /** The question itself is unclear (a plain count "per month" with no month): asked as is. */
+  ask?: { question: string; options: string[] };
+}
 
 /** Does the metric select on status itself (qa_running, on_hold…)? Then a status filter is redundant. */
 const setsStatus = (metricId: string): boolean =>
   Boolean(getMetric(metricId)?.stages.some((s) => '$match' in s && typeof s['$match'] === 'object' && s['$match'] !== null && 'status' in s['$match']));
-
-const isCandidate = (item: Item, kind: 'metric' | 'field', id: string): boolean =>
-  item.candidates.some((c) => (kind === 'metric' ? c.entry.kind === 'metric' : c.entry.kind !== 'metric') && c.entry.id === id);
 
 /** "list them" / "which are those": the previous form, listed. */
 export function listPrevious(previous: Form): Form {
@@ -44,40 +50,75 @@ function pickDim(cands: Matched['breakdown'][number], dims: Record<string, Dimen
   return cands.find((c) => dims[c.entry.id])?.entry.id ?? '';
 }
 
+interface FilterDecision { item: Item; cand: Candidate; d: Decision }
+
+/** The filter one item's decision stands for, on a metric with these fields; a string is the problem. */
+function filterFor(x: FilterDecision, dims: Record<string, Dimension>, metricId: string, fixes: string[]): Filter | string | undefined {
+  const { item, d } = x;
+  let cand = x.cand;
+  if (!dims[cand.entry.id]) {
+    // A person related some other way than the metric records: the item's closest person field the metric has.
+    const other = item.nameKind === 'person' ? item.candidates.find((c) => c.entry.kind === 'field' && dims[c.entry.id]) : undefined;
+    if (!other) return `item ${item.n} "${item.text}": metric ${metricId} cannot be filtered by "${cand.entry.id}". Choose another candidate for it, or a metric that has that field.`;
+    fixes.push(`item ${item.n} "${item.text}": ${metricId} has no "${cand.entry.id}", used "${other.entry.id}"`);
+    cand = other;
+  }
+  const field = cand.entry.id;
+  if (field === 'status' && setsStatus(metricId)) { fixes.push(`dropped redundant filter status="${cand.entry.value ?? ''}" (${metricId} already sets status)`); return undefined; }
+  let value = cand.entry.kind === 'value' ? (cand.entry.value ?? '') : d.value.trim();
+  if (item.source === 'name') value = item.name ?? value;
+  if (!value) return `item ${item.n} "${item.text}": field:${field} needs the value written in the question in "value".`;
+  const op = cand.entry.kind === 'value' ? (item.negated ? 'ne' : 'eq') : item.negated && d.op === 'eq' ? 'ne' : d.op;
+  return { field, value, op };
+}
+
 export function buildForm(choice: Choice, reading: Reading, matched: Matched, previous?: Form): Verified {
   const fixes: string[] = [];
   const changing = reading.followUp === 'change_previous' && previous?.intent === 'metric';
   const f: Form = changing ? structuredClone(previous) : emptyForm('metric');
   f.intent = 'metric';
-  if (choice.metric) f.metric = choice.metric;
+
+  // Each item's decision.
+  const unclear: Item[] = [];
+  const metricsChosen: { item: Item; id: string }[] = [];
+  const dateItems: { item: Item; id: string }[] = [];
+  const filterDecisions: FilterDecision[] = [];
+  const problems: string[] = [];
+  const decided = new Set(decidable(matched).map((i) => i.n));
+  for (const item of matched.items) {
+    if (!decided.has(item.n)) { fixes.push(`${item.nameKind ?? 'name'} "${item.text}" is not a filter here`); continue; }
+    const d = choice.items[String(item.n)];
+    if (!d || d.use === NONE) { unclear.push(item); continue; }
+    const cand = chosenCandidate(item, d.use);
+    if (!cand) { problems.push(`item ${item.n} "${item.text}": "${d.use}" is not one of its candidates.`); continue; }
+    if (cand.entry.kind === 'metric') metricsChosen.push({ item, id: cand.entry.id });
+    else if (cand.entry.kind === 'date') dateItems.push({ item, id: cand.entry.id });
+    else filterDecisions.push({ item, cand, d });
+  }
+  if (unclear.length) return { form: f, fixes, unclear };
+
+  // The metric: the one an item chose, else the model's metric, else (a change) the previous one.
+  const itemMetricIds = [...new Set(metricsChosen.map((m) => m.id))];
+  if (itemMetricIds.length > 1) {
+    const which = metricsChosen.map((m) => `item ${m.item.n} chose ${m.id}`).join(', ');
+    problems.push(`${which}: only one metric counts. Keep one metric and cover the other item with a filter from its candidates.`);
+  }
+  const itemMetric = itemMetricIds[0];
+  if (itemMetric) {
+    if (choice.metric && choice.metric !== itemMetric) fixes.push(`metric ${choice.metric} replaced by ${itemMetric}, which an item chose`);
+    f.metric = itemMetric;
+  } else if (choice.metric) {
+    f.metric = choice.metric;
+  }
   const metric = getMetric(f.metric);
-  if (!metric) return { form: f, fixes, problem: 'no metric was chosen: choose one from METRICS.' };
+  if (!metric) return { form: f, fixes, problem: problems[0] ?? 'no metric was chosen: choose one from METRICS.' };
   const dims = dimsOf(metric);
 
-  const items = new Map(matched.items.map((i) => [i.n, i]));
-  const used = new Set<number>();
-  for (const n of choice.metricItems) {
-    const item = items.get(n);
-    if (!item) continue;
-    if (isCandidate(item, 'metric', metric.id)) used.add(n);
-    else fixes.push(`metric ${metric.id} does not stand for item ${n} "${item.text}"`);
-  }
-
-  // Filters: each must stand for one unused item, with a field that is one of the item's candidates.
   const fresh: Filter[] = [];
-  for (const x of choice.filters) {
-    const item = items.get(x.item);
-    if (!item) { fixes.push(`dropped filter ${x.field}="${x.value}" (no item ${x.item})`); continue; }
-    if (used.has(x.item)) { fixes.push(`dropped filter ${x.field}="${x.value}" (item ${x.item} "${item.text}" is already used)`); continue; }
-    if (!isCandidate(item, 'field', x.field)) { fixes.push(`dropped filter ${x.field}="${x.value}" (not a candidate of item ${x.item} "${item.text}")`); continue; }
-    used.add(x.item);
-    if (x.field === 'status' && setsStatus(metric.id)) { fixes.push(`dropped redundant filter status="${x.value}" (${metric.label} already sets status)`); continue; }
-    let value = x.value.trim();
-    const fixed = item.candidates.filter((c) => c.entry.kind === 'value' && c.entry.id === x.field).map((c) => c.entry.value as string);
-    if (!value || (fixed.length === 1 && dims[x.field]?.kind === 'bool')) value = fixed[0] ?? value;
-    if (item.source === 'name' && item.nameKind === 'person') value = value || item.text.replace(/\s*\(.*\)$/, '');
-    const op = item.negated && (x.op ?? 'eq') === 'eq' ? 'ne' : x.op ?? 'eq';
-    fresh.push({ field: x.field, value, op });
+  for (const x of filterDecisions) {
+    const r = filterFor(x, dims, metric.id, fixes);
+    if (typeof r === 'string') problems.push(r);
+    else if (r) fresh.push(r);
   }
   const replaced = new Set(fresh.map((x) => x.field));
   const carried = changing ? f.filters.filter((x) => !replaced.has(x.field) && dims[x.field]) : [];
@@ -89,15 +130,7 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     seen.add(k);
     return true;
   });
-
-  // Items nothing used.
-  let problem: string | undefined;
-  for (const item of matched.items) {
-    if (used.has(item.n)) continue;
-    if (isCandidate(item, 'metric', metric.id)) { used.add(item.n); continue; }
-    if (item.source === 'name' && !item.candidates.length) { fixes.push(`${item.nameKind ?? 'name'} "${item.text}" is not used by ${metric.id}`); continue; }
-    problem ??= `item ${item.n} "${item.text}" is not used: cover it with the metric (metricItems) or one filter from its candidates.`;
-  }
+  const problem = problems[0];
 
   // What the reading says directly.
   f.show = reading.action === 'list' ? 'list' : 'count';
@@ -106,7 +139,14 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
   const groupIds = [...new Set(groups.filter(Boolean))];
   if (groupIds.length || !changing) { f.groupBy = groupIds[0] ?? ''; f.groupByExtra = groupIds.slice(1); }
   else if (f.groupBy && !dims[f.groupBy]) { fixes.push(`previous groupBy ${f.groupBy} is not on ${metric.id}`); f.groupBy = ''; f.groupByExtra = []; }
-  if (reading.time.bucket || !changing) f.timeBucket = reading.time.bucket;
+  // perEach splits a breakdown into days / months…; a plain count with only "per month" and no month is asked about.
+  const t = reading.time;
+  const perEach = reading.action === 'breakdown' || f.groupBy ? t.perEach : '';
+  if (t.perEach && !perEach) {
+    if (t.period || t.from || t.to) fixes.push(`ignored "per ${t.perEach}" on a single count with a period`);
+    else return { form: f, fixes, ask: { question: `Do you mean one ${t.perEach} (which one?) or a count for each ${t.perEach}?`, options: [`this ${t.perEach}`, `last ${t.perEach}`, `each ${t.perEach}`] } };
+  }
+  if (perEach || !changing) f.timeBucket = perEach;
   if (f.groupBy || f.timeBucket) f.show = 'count';
 
   const { order, top } = reading.ranking;
@@ -125,7 +165,6 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
   f.having = reading.perGroup.op && f.groupBy ? [{ metric: 'count', op: reading.perGroup.op, value: reading.perGroup.value }] : [];
 
   // Period.
-  const t = reading.time;
   if (t.period || t.from || t.to || !changing) {
     f.period = ''; f.from = ''; f.to = ''; f.dateField = '';
     if (t.from || t.to) {
@@ -134,8 +173,13 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
       if (resolvePeriod(t.period)) f.period = t.period; else fixes.push(`dropped invalid period "${t.period}"`);
     }
   }
-  if ((f.period || f.from || f.to || f.timeBucket) && t.which && DATE_FIELDS[metric.collection][t.which] && t.which !== metric.defaultDate) f.dateField = t.which;
-  if (!f.period && !f.from && !f.to && !f.timeBucket) f.dateField = '';
+  const dates = datesOf(metric);
+  const timed = Boolean(f.period || f.from || f.to || f.timeBucket);
+  // The date the period is on: an item that chose a date field, else the reading's "which".
+  const which = dateItems.map((d) => d.id).find((id) => dates[id]) ?? (dates[t.which] ? t.which : '');
+  for (const d of dateItems) if (!dates[d.id]) fixes.push(`item ${d.item.n} "${d.item.text}": ${metric.label} has no ${d.id} date, used its default date`);
+  if (timed && which && which !== metric.defaultDate) f.dateField = which;
+  if (!timed) f.dateField = '';
 
   return problem ? { form: f, fixes, problem } : { form: f, fixes };
 }

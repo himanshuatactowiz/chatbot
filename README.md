@@ -25,10 +25,13 @@ question
   -> read             model: kind, count/list/breakdown, things, conditions, names,   src/understand/read.ts
                       period, breakdown, ranking, follow-up (no catalog in the prompt)
   -> match            code: each condition / name / breakdown -> closest metrics,     src/understand/match.ts
-                      field values and fields by meaning (embeddings, no word lists)
-  -> pick             model: metric + filters, only from the numbered candidates      src/understand/understand.ts
-  -> verify           code: every condition used exactly once; list, grouping,        src/understand/verify.ts
-                      ranking and period set from the reading; one repair call
+                      field values, fields and dates by meaning (embeddings, no word
+                      lists); only entries of metrics that count the question's
+                      "things" (coverMargin, unitMargin in config/model.json)
+  -> pick             model: one required decision per item, from that item's own     src/understand/understand.ts
+                      candidates or "none" (then the bot asks), and the metric
+  -> verify           code: decisions -> form; list, grouping, ranking and period     src/understand/verify.ts
+                      set from the reading; one repair call for what is left
   -> check            form vs catalog; names/values resolved in the database          src/understand/check.ts
   -> route
        metric         build pipeline -> MongoDB -> template answer                     src/metrics/build.ts, run.ts
