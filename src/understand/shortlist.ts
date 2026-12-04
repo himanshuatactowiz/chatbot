@@ -2,8 +2,11 @@
  * Matches the question against every metric's label and aliases, with no model. The best matches are listed first
  * in the prompt ("likely metrics"), so the model mostly confirms a choice instead of searching the whole catalog.
  */
-import { METRICS, PAGES } from '../metrics/catalog.js';
-import type { Metric, Page } from '../metrics/types.js';
+import type { Config } from '../config.js';
+import { embed } from '../llm.js';
+import { METRICS } from '../metrics/catalog.js';
+import { DIMENSIONS } from '../metrics/dimensions.js';
+import type { Metric } from '../metrics/types.js';
 
 const norm = (s: string): string => ` ${s.toLowerCase().replace(/[^a-z0-9&]+/g, ' ').replace(/\s+/g, ' ').trim()} `;
 
@@ -29,15 +32,38 @@ export function shortlist(question: string, max = 5): Candidate[] {
   return kept.sort((a, b) => b.score - a.score).slice(0, max);
 }
 
-/** The dashboard page whose alias appears in the question (longest match), if any. */
-export function likelyPage(question: string): { page: Page; alias: string } | undefined {
-  const q = norm(question);
-  let best: { page: Page; alias: string; len: number } | undefined;
-  for (const p of PAGES) {
-    for (const alias of [p.label, ...p.aliases]) {
-      const a = norm(alias);
-      if (a.trim() && q.includes(a) && (!best || a.length > best.len)) best = { page: p, alias, len: a.length };
-    }
+/** A metric or a computed filter that is close in meaning to the question (no shared words needed). */
+export interface Meaning { kind: 'metric' | 'filter'; id: string; label: string; score: number }
+
+interface Entry { kind: Meaning['kind']; id: string; label: string; text: string }
+
+const ENTRIES: Entry[] = [
+  ...METRICS.map((m) => ({ kind: 'metric' as const, id: m.id, label: m.label, text: `${m.label}. ${m.aliases.join(', ')}. ${m.description}` })),
+  ...Object.entries(DIMENSIONS.domains).filter(([, d]) => d.compute).map(([id, d]) => ({
+    kind: 'filter' as const, id, label: d.label, text: `${d.label}. ${Object.values(d.synonyms ?? {}).flat().join(', ')}. ${d.rule ?? d.hint ?? ''}`,
+  })),
+];
+
+let vectors: Promise<number[][]> | undefined;
+
+const dot = (a: number[], b: number[]): number => a.reduce((s, x, i) => s + x * (b[i] ?? 0), 0);
+
+/**
+ * Metrics and computed filters closest in meaning to the question, by embedding similarity (vectors are unit
+ * length, so the dot product is the cosine). The catalog is embedded once per process. Used only when no alias
+ * matches, so most questions never wait for it; any embedding error returns nothing.
+ */
+export async function semanticShortlist(cfg: Config, question: string, max = 3): Promise<Meaning[]> {
+  try {
+    vectors ??= embed(cfg, ENTRIES.map((e) => e.text), 'document');
+    const [all, [q]] = await Promise.all([vectors, embed(cfg, [question], 'query')]);
+    if (!q) return [];
+    return ENTRIES.map((e, i) => ({ kind: e.kind, id: e.id, label: e.label, score: dot(q, all[i] ?? []) }))
+      .filter((m) => m.score >= cfg.minScore)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, max);
+  } catch {
+    vectors = undefined;
+    return [];
   }
-  return best && { page: best.page, alias: best.alias };
 }

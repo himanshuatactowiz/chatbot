@@ -35,7 +35,6 @@ const forMetric = (ok: Check): Check => (w, g, now) => w.intent !== 'metric' || 
 export const FORM_FIELDS: [string, Check][] = [
   ['intent', (w, g) => w.intent === g.intent],
   ['metric', forMetric((w, g) => w.metric === g.metric)],
-  ['page', forMetric((w, g) => w.page === g.page)],
   ['filters', forMetric((w, g) => filters(w) === filters(g))],
   ['groupBy', forMetric((w, g) => w.groupBy === g.groupBy)],
   ['show', forMetric((w, g) => Boolean(w.groupBy) || w.show === g.show)],

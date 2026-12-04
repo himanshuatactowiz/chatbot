@@ -2,13 +2,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildPipeline } from '../src/metrics/build.js';
-import { DIM_IDS, dimsOf, getMetric, getPage, METRIC_IDS, METRICS, PAGE_IDS, PAGES } from '../src/metrics/catalog.js';
-import { DATE_FIELDS } from '../src/metrics/dimensions.js';
+import { DIM_IDS, dimsOf, getMetric, METRIC_IDS, METRICS } from '../src/metrics/catalog.js';
+import { DATE_FIELDS, DIMENSIONS } from '../src/metrics/dimensions.js';
+import { RND_WORK_STAGES, QA_REVIEWED_STAGES } from '../src/metrics/rules.js';
+import type { ResolvedFilter } from '../src/understand/check.js';
 import type { MetricQuery } from '../src/understand/check.js';
 import { formJsonSchema, FormSchema } from '../src/understand/form.js';
 import { datesIn, rangePeriod, resolvePeriod } from '../src/understand/periods.js';
-import { likelyPage, shortlist } from '../src/understand/shortlist.js';
-import { userPrompt } from '../src/understand/understand.js';
+import { shortlist } from '../src/understand/shortlist.js';
+import { systemPrompt, userPrompt } from '../src/understand/understand.js';
 
 const q = (id: string, extra: Partial<MetricQuery> = {}): MetricQuery => ({ metric: getMetric(id)!, filters: [], show: 'count', limit: 0, notes: [], ...extra });
 
@@ -23,10 +25,13 @@ describe('catalog', () => {
       assert.ok(m.source && m.unit && m.aliases.length, m.id);
     }
   });
-  it('pages have unique ids, a source and aliases; only the Task page has no rule', () => {
-    assert.equal(new Set(PAGE_IDS).size, PAGE_IDS.length);
-    for (const p of PAGES) assert.ok(p.source && p.aliases.length && p.description, p.id);
-    assert.deepEqual(PAGES.filter((p) => p.stages.length === 0).map((p) => p.id), ['task']);
+  it('computed fields have a rule, and companions name a metric that exists', () => {
+    for (const [id, d] of Object.entries(DIMENSIONS.domains).filter(([, x]) => x.compute)) assert.ok(d.rule && d.path.startsWith('_'), id);
+    for (const m of METRICS.filter((x) => x.companion)) assert.ok(getMetric(m.companion!.metric), m.id);
+  });
+  it('nothing about dashboard pages reaches the model', () => {
+    assert.doesNotMatch(systemPrompt('2026-12-04'), /\bpages?\b/i);
+    assert.equal('page' in (formJsonSchema() as { properties: Record<string, unknown> }).properties, false);
   });
   it('rate measures exist', () => {
     for (const m of METRICS.filter((x) => x.rate)) assert.ok(m.measures?.some((x) => x.id === m.rate?.measure), m.id);
@@ -38,7 +43,6 @@ describe('form schema', () => {
     const s = formJsonSchema() as { properties: Record<string, { enum?: string[]; items?: { properties: { field: { enum: string[] } } } }> };
     assert.deepEqual(s.properties['metric']?.enum, ['', ...METRIC_IDS]);
     assert.deepEqual(s.properties['groupBy']?.enum, ['', ...DIM_IDS]);
-    assert.deepEqual(s.properties['page']?.enum, ['', ...PAGE_IDS]);
     assert.deepEqual(s.properties['filters']?.items?.properties.field.enum, DIM_IDS);
   });
   it('fills defaults', () => {
@@ -59,11 +63,10 @@ describe('shortlist', () => {
     ['how many domains were ever reopened?', 'ever_reopened'],
   ] as const) it(`${question} -> ${id}`, () => assert.equal(top(question), id));
   for (const [question, id] of [
-    ['how many domains are on the R&D tasks page?', 'rnd'],
-    ['total r&d domains', 'rnd'],
-    ['terminated domains on the partial feasible page', 'partial_feasible'],
-    ['how many domains are terminated', undefined],
-  ] as const) it(`page of "${question}" -> ${id ?? 'none'}`, () => assert.equal(likelyPage(question)?.page.id, id));
+    ['how many domains are in qa', 'in_qa_now'],
+    ['how many domains are in QA Pass', 'qa_pass'],
+    ['qa dashboard total', 'qa_rounds'],
+  ] as const) it(`${question} -> includes ${id}`, () => assert.ok(shortlist(question).some((c) => c.metric.id === id)));
   it('puts the likely metrics in the prompt', () => {
     assert.match(userPrompt({ question: 'which domains are overdue', hints: { codes: [], sites: [], people: [], dates: [], enums: [] } }), /currently_delayed/);
   });
@@ -101,16 +104,25 @@ describe('pipelines', () => {
     assert.equal(p[0]?.['$lookup']?.as, '_task');
     assert.deepEqual(p.at(-3), { $match: { '_task.assignedToTL': 'x' } });
   });
-  it('page stages come before the metric stages, with the task joined when the page reads it', () => {
-    const p = buildPipeline(q('terminated', { page: getPage('rnd')! }), live);
+  const computed = (dim: string, value: unknown = true): ResolvedFilter => {
+    const d = DIMENSIONS.domains[dim]!;
+    return { dim, label: d.label, path: d.path, kind: d.kind, values: [value], shown: [String(value)], ...(d.compute ? { compute: d.compute } : {}), ...(d.needsTask ? { needsTask: true } : {}) };
+  };
+  const at = (p: object[], stage: object): number => p.findIndex((s) => JSON.stringify(s) === JSON.stringify(stage));
+  it('a computed field runs after the task join and before the metric, then is filtered', () => {
+    const p = buildPipeline(q('terminated', { filters: [computed('rndWork')] }), live);
     assert.deepEqual(p[0], { $match: live });
     assert.equal(p[1]?.['$lookup']?.as, '_task');
-    const pageAt = p.findIndex((s) => JSON.stringify(s) === JSON.stringify(getPage('rnd')!.stages[0]));
-    const statusAt = p.findIndex((s) => JSON.stringify(s) === JSON.stringify({ $match: { status: 'Terminated' } }));
-    assert.ok(pageAt > 1 && statusAt > pageAt);
+    const ruleAt = at(p, RND_WORK_STAGES[0]!);
+    const statusAt = at(p, { $match: { status: 'Terminated' } });
+    assert.ok(ruleAt > 1 && statusAt > ruleAt);
+    assert.ok(at(p, { $match: { _rndWork: true } }) > statusAt);
   });
-  it('the whole-system page adds nothing', () => {
-    assert.deepEqual(buildPipeline(q('terminated', { page: getPage('task')! }), live), buildPipeline(q('terminated'), live));
+  it('computed fields are added only when used, once each, and combine', () => {
+    assert.doesNotMatch(JSON.stringify(buildPipeline(q('terminated'), live)), /_rndWork|_qaReviewed/);
+    const p = buildPipeline(q('total', { filters: [computed('rndWork'), computed('qaReviewed')], groupBy: { id: 'qaReviewed', dim: DIMENSIONS.domains['qaReviewed']! } }), live);
+    assert.equal(p.filter((s) => JSON.stringify(s) === JSON.stringify(QA_REVIEWED_STAGES[0])).length, 1);
+    assert.ok(at(p, RND_WORK_STAGES[0]!) > 0);
   });
   it('filters come after report stages (per-developer rows)', () => {
     const p = buildPipeline(q('performance_report', { filters: [{ dim: 'developer', label: 'Developer', path: 'developers', kind: 'user', values: ['d'], shown: ['D'] }] }), undefined);

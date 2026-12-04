@@ -41,6 +41,7 @@ const TRUTH: Record<string, { filter?: Document; pipeline?: Document[] }> = {
   submitted_for_qa: { filter: { status: 'Submitted For QA' } },
   assigned_qa: { filter: { status: 'Assigned' } },
   revised_file: { filter: { status: 'Revised File' } },
+  in_qa_now: { filter: { status: { $in: ['QA Pending', 'Submitted For QA', 'Assigned', 'QA Running', 'Revised File', 'QA Doubt', 'QA Fail', 'QA Reject'] } } },
   rejected: { filter: { status: 'Rejected' } },
   currently_delayed: { filter: { status: { $in: CUR_STATUSES }, $or: [{ status: 'delayed' }, { delayedCount: { $gte: 1 } }, { targetDate: { $lt: new Date() } }] } },
   submitted_delayed: { filter: { status: 'submitted', 'developers.0': { $exists: true }, $or: [{ delayedCount: { $gte: 1 } }, { $expr: { $and: [{ $eq: [{ $type: '$completeDate' }, 'date'] }, { $eq: [{ $type: '$targetDate' }, 'date'] }, { $gt: ['$completeDate', '$targetDate'] }] } }] } },

@@ -99,12 +99,17 @@ a status or rule count domains (as the dashboard does) and also give the number 
 | `on_hold` | On-Hold | Domains whose status is exactly "On-Hold". | on hold, on-hold, onhold, paused |
 | `terminated` | Terminated | Domains whose status is exactly "Terminated". | terminated, cancelled, canceled |
 | `submitted` | Submitted | Domains whose status is exactly "submitted". | submitted, delivered, completed domains, done |
-| `qa_pass` | QA Pass | Domains whose status is exactly "QA Pass". | qa pass, qa passed, passed qa |
-| `qa_fail` | QA Fail | Domains whose status is exactly "QA Fail". | qa fail, qa failed, failed qa |
-| `qa_doubt` | QA Doubt | Domains whose status is exactly "QA Doubt". | qa doubt |
-| `qa_running` | QA Running | Domains whose status is exactly "QA Running". | qa running, in qa |
-| `qa_pending` | QA Pending | Domains whose status is exactly "QA Pending". | qa pending, waiting for qa |
-| `qa_reject` | QA Reject | Domains whose status is exactly "QA Reject". | qa reject, qa rejected |
+| `qa_pass` | QA Pass | Domains whose status is exactly "QA Pass" right now; a domain moves on once QA is done. | qa pass, qa passed, passed qa |
+| `qa_fail` | QA Fail | Domains whose status is exactly "QA Fail" right now; a domain moves on once QA is done. | qa fail, qa failed, failed qa |
+| `qa_doubt` | QA Doubt | Domains whose status is exactly "QA Doubt" right now; a domain moves on once QA is done. | qa doubt |
+| `qa_running` | QA Running | Domains whose status is exactly "QA Running" right now; a domain moves on once QA is done. | qa running, qa in progress |
+| `qa_pending` | QA Pending | Domains whose status is exactly "QA Pending" right now; a domain moves on once QA is done. | qa pending, waiting for qa |
+| `qa_reject` | QA Reject | Domains whose status is exactly "QA Reject" right now; a domain moves on once QA is done. | qa reject, qa rejected |
+| `submitted_for_qa` | Submitted For QA | Domains whose status is exactly "Submitted For QA" right now; a domain moves on once QA is done. | submitted for qa, sent for qa, waiting in qa queue |
+| `assigned_qa` | Assigned (QA) | Domains whose status is exactly "Assigned" right now; a domain moves on once QA is done. | assigned status, qa assigned |
+| `revised_file` | Revised File | Domains whose status is exactly "Revised File" right now; a domain moves on once QA is done. | revised file, file revised |
+| `in_qa_now` | Currently in QA | Domains whose status is a QA status right now: QA Pending, Submitted For QA, Assigned, QA Running, Revised File, QA Doubt, QA Fail, QA Reject. | in qa, currently in qa, under qa, in qa now, being reviewed by qa |
+| `rejected` | Rejected | Domains whose status is exactly "Rejected". | rejected domains, rejected status |
 | `currently_delayed` | Currently in delay | Domains in an active status (delayed, in-progress, Under-Development, Submitted For QA, ReviewPending or a QA status) AND (status delayed OR delayed at least once OR target date passed). | currently in delay, currently delayed, overdue, running late, behind schedule |
 | `submitted_delayed` | Submitted delayed | Submitted domains with a developer that were delayed at some point OR completed after their target date. | submitted delayed, submitted late, delivered late, completed late, submit late |
 | `submitted_on_time` | Submitted on time | Submitted domains never delayed (delayedCount 0) and completed on or before their target date (or with no target date). | on time, on-time, submitted on time, delivered on time, completed on time |
@@ -112,50 +117,76 @@ a status or rule count domains (as the dashboard does) and also give the number 
 | `reopened` | Reopened | Reopened domains not yet submitted: reopened (status Reopened, a reopened copy, earlier submissions kept, or its task created by a reopen) and status Reopened, YetToAssign, pending, in-progress, Under-Development or delayed. | reopened, reopened tasks, reopened domains, reopen |
 | `ever_reopened` | Ever reopened | Domains that were reopened at some point, whatever their status now. | ever reopened, reopened at any time, reopened before, reopen history, were reopened |
 | `escalated` | Escalated | Domains covered by an Open escalation on their task. | escalated, escalated tasks, escalated domains, escalations apply, have open escalations |
-| `feasible` | Feasible (submitted) | Submitted domains whose submission says feasible (also the Sales Outcomes page scope; filter or group by sales outcome for its cards). | feasible, feasible domains, feasible tasks, submitted feasible, sales outcomes |
+| `feasible` | Feasible (submitted) | Submitted domains whose submission says feasible (filter or group by sales outcome for the sales outcome counts). | feasible, feasible domains, feasible tasks, submitted feasible, sales outcomes |
 | `not_feasible` | Not feasible | Submitted domains whose submission says not feasible and that are not partially feasible. | not feasible, infeasible, not possible, feasible no |
 | `partially_feasible` | Partially feasible | Submitted domains not fully feasible but marked partially feasible. | partially feasible, partial feasible, partly feasible |
 | `no_sales_outcome` | No sales outcome yet | Feasible submitted domains whose sales outcome is not set. | no sales outcome, without sales outcome, no outcome yet, sales outcome pending, outcome not set |
 | `project_posted` | Project posted | Submitted, feasible domains posted to the client (set when the sales outcome is "Project on board"). | project posted, projects posted, posted to client, project on board, on board |
-| `tasks` | Tasks (projects) | Task records (one per project code), R&D and Operations. Date filter: the task assign date (the task page filter) unless another date is named. | total tasks, total task, all tasks, projects, project codes |
+| `pending_post_to_client` | Pending post to client | Submitted feasible domains not yet posted to the client. | pending post to client, not posted to client, ready to post, unposted feasible |
+| `unassigned_dev` | Unassigned developer domains | Active (not submitted or Terminated) domains with no developer assigned yet. | unassigned developer, no developer assigned, without developer, dev not assigned |
+| `qa_skipped` | QA skipped domains | Domains where QA was skipped. | qa skipped, skipped qa, without qa |
+| `extended_target_date` | Extended target date domains | Domains whose target date was extended at least once (oldTargetDate is set). | extended target date, target date extended, deadline extended |
+| `domain_rejections` | Rejected domains (with count) | Domains rejected back to developers at least once (rejectDomainCount > 0), with total rejection count. | domain rejections, rejection count, rejected back to developer, domains with rejections |
+| `developer_work_time` | Developer work sessions | Per-developer work timer entries on domains (running, paused, or done), with total logged hours. | developer work time, work timer, hours logged, time spent by developers, dev work hours |
+| `tasks` | Tasks (projects) | Task records (one per project code), R&D and Operations. Date filter: the task assign date unless another date is named. | total tasks, total task, all tasks, projects, project codes |
 | `tasks_completed` | Completed tasks | Tasks with a completion date. | completed tasks, tasks completed, finished tasks, tasks with completion date |
 | `tasks_not_completed` | Tasks not completed | Tasks without a completion date. | tasks not completed, not completed yet, incomplete tasks, tasks without completion date |
-| `open_escalations` | Open escalations | Escalations stored on tasks with status Open (the Escalations page). Date filter: when the escalation was raised. | open escalations, escalations open, escalations raised, escalation list, how many escalations |
+| `unassigned_tl` | Tasks without TL | Tasks with no team lead assigned yet (assignedToTL is empty). | unassigned tl, no tl assigned, tasks without tl, tl not assigned |
+| `pending_tl_approval` | Tasks pending TL approval | Tasks where TL approval is still false. | pending tl approval, not tl approved, awaiting tl approval, tl approval pending |
+| `pending_manager_approval` | Tasks pending manager approval | Tasks approved by TL but not yet approved by Manager. | pending manager approval, not manager approved, awaiting manager approval, manager approval pending |
+| `reopened_tasks` | Reopened tasks | Tasks that have been reopened (reopenCount > 0) or were created from a reopen. | reopened projects, tasks with reopens, tasks created by reopen |
+| `open_escalations` | Open escalations | Escalations stored on tasks with status Open. Date filter: when the escalation was raised. | open escalations, escalations open, escalations raised, escalation list, how many escalations |
 | `resolved_escalations` | Resolved escalations | Escalations stored on tasks with status Resolved. Date filter: when the escalation was raised. | resolved escalations, closed escalations |
+| `all_escalations` | All escalations | All escalations (Open and Resolved) stored on tasks. | all escalations, total escalations, escalations per scope, escalations by status |
 | `people` | People | User accounts (active and inactive unless "active" is asked). Filter by role, designation, who they report to, or active. | people, users, employees, team members, developers |
 | `qa_rounds` | QA dashboard rounds | QA dashboard rows: one per QA round linked to a domain (archived rounds of completed domains and Terminated domains without a verdict left out). A round counts as passed when its result is QA Pass (the current round passes when the domain is QA Pass, submitted or ReviewPending). Pass rate = passed / rounds. | qa pass rate, pass rate, qa rounds, qa performance, qa person |
 | `qa_records` | QA records | Every stored QA record (one per review), by its QA outcome. For the QA dashboard numbers use QA dashboard rounds. | qa records, qa reviews, qa entries, qa records failed, qa outcome |
 | `performance_report` | Performance report | One row per developer per domain (a shared domain counts for each developer). Completed = submitted; on time = submitted, never delayed, completed by target date; delayed = submitted and delayed or completed late; pending = not submitted and not Terminated. Date filter: the domain assign date. | performance report, developer performance, developer wise performance, performance of developers, team performance |
 | `developer_summary` | Developer summary | One row per developer per domain. Submitted; delayed = submitted and delayed or completed late; R&D completed = submitted and an R&D task or moved to R&D; iterations = the domain was rejected back to that developer at least once. Date filter: the developer assign date. | developer summary, dev summary, developer work summary, iterations, rejections per developer |
-| `kpi_submitted` | KPI submitted domains | Developer KPI inputs: submitted domains of R&D-department tasks, by KPI category: R&D (moved to R&D), POC (POC task) or Feasibility (any other). Date filter: the completion date. The KPI score itself is only on the KPI page. | kpi, kpi count, kpi domains, feasibility count, poc count |
+| `kpi_submitted` | KPI submitted domains | Developer KPI inputs: submitted domains of R&D-department tasks, by KPI category: R&D (moved to R&D), POC (POC task) or Feasibility (any other). Date filter: the completion date. The KPI score itself is not computed here. | kpi, kpi count, kpi domains, feasibility count, poc count |
+| `qa_errors` | QA errors | Individual QA errors logged on QA records (unwound from qadatas.qaErrors). | qa errors, qa defects, qa issues, errors by type, dev status of qa errors |
+| `qa_doubts` | QA doubts | Individual QA doubts logged on QA records (unwound from qadatas.qaDoubts). | qa doubts, doubts raised by qa, pending qa doubts |
+| `qa_time_logs` | QA time logs | QA review sessions logged on QA records (unwound from qadatas.timeLogs), with total hours. | qa time, qa hours, qa duration, time spent in qa, qa time logs |
+| `pocs` | POCs | POC (Proof of Concept) documents created for tasks. | pocs, poc documents, proof of concept docs, poc forms, poc created |
+| `annotations` | Annotations | Domain annotation documents storing search/PDP/review scopes and complexity. | annotations, domain annotations, scope annotations, annotated domains |
+| `activity_logs` | Activity logs | Audit activity log entries recorded across tasks and domains. | activity logs, audit logs, recent activity, action history, who changed |
+| `team_kpi_targets` | Team KPI targets | Monthly TL / ATL task targets (unwound from teamkpitargets.targets). | team kpi targets, tl kpi targets, atl targets, monthly kpi targets |
+| `kpi_snapshots` | KPI snapshots | Monthly snapshots of eligible developers for KPI scoring. | kpi snapshots, eligible developers snapshot, monthly kpi snapshot |
 
-### Dashboard pages
+### No dashboard pages: rules are filters
 
-Each dashboard page counts its own set of domains, so a status card shows a different number on each page
-(Terminated: 224 on the Task page, 13 on the R&D Tasks page). The form has a `page` next to the `metric`:
-an answer is **page × metric × filters**, and the page's rule runs before the metric's (`src/metrics/pages.ts`).
+The bot knows nothing about dashboard screens. A question is **metric × filters × grouping × period**, and the
+business rules some screens use are ordinary computed filters (`src/metrics/rules.ts`) that any question can combine:
 
-| Page | Its domains |
+| Filter | Rule |
 | --- | --- |
-| `task` | every domain (Task page, Admin view): the default when no page is named |
-| `rnd` | R&D-type task, or status in-R&D, or moved to R&D at some point |
-| `rnd_submitted` | submitted, and R&D-type task or moved to R&D |
-| `feasible` / `not_feasible` / `partial_feasible` | submitted, by feasibility |
+| `rndWork` | R&D-type task, or status in-R&D, or moved to R&D at some point ("R&D domains") |
+| `feasibility` | Feasible / Not feasible / Partially feasible (submitted domains only) |
+| `qaReviewed` | has a current or an earlier QA round ("sent to QA", "went through QA") |
+| `qaPersonAssigned` | the current QA round has a QA person ("assigned to QA") |
 
-- A question that names no page gets the whole-system number plus a line with the same count on every other page.
+- A computed filter is calculated only when a question uses it (`Dimension.compute`, after the task join, before
+  the metric's stages). "terminated R&D domains that went through QA" -> `terminated` + `rndWork` + `qaReviewed`.
 - "in R&D" next to another status ("domains in rnd that are terminated") and "R&D" without the word department
-  mean the R&D Tasks page; "R&D department" stays a department filter.
-- A follow-up that names no subject of its own ("how many are terminated") keeps the previous page.
+  mean `rndWork = yes`; "R&D department" stays a department filter.
+- QA statuses (`qa_pass`, `qa_fail`, … `submitted_for_qa`, `in_qa_now`) count a domain's status **right now** and
+  add a second line (`Metric.companion`): the QA rounds with that result, as on the QA Dashboard, or the domains
+  that ever went to QA.
+- QA, TL, developer and manager are roles: "assigned to QA" becomes `qaPersonAssigned = yes`; any other role in a
+  person filter goes back to the model to fix.
+- A follow-up that names no subject of its own ("how many are terminated") keeps the previous computed filters.
+- When no metric alias is in the question, metrics close in meaning (embeddings) are given to the model; when the
+  form still fails, the bot asks which of the close metrics was meant instead of refusing.
 - Role-based views (a Head's department, a Developer's own domains) are not mirrored: the bot counts like an Admin.
-- `tests/pages.test.ts` runs each page's pipeline, copied from the dashboard backend, and checks that the bot's
-  per-status counts are identical. When the dashboard changes a page, update both that pipeline and `pages.ts`.
+- `tests/rules.test.ts` runs each rule's pipeline, copied from the dashboard backend, and checks that the bot's
+  per-status counts with the filter are identical. When the dashboard changes a rule, update both.
 
 ## Layout
 
 ```
 src/
   main.ts  ask.ts  answer.ts  records.ts  refs.ts  repl.ts  config.ts  db.ts  llm.ts
-  metrics/     types, dimensions, catalog, pages, domains, tasks, reports, build (pure), run
+  metrics/     types, rules, dimensions, catalog, domains, tasks, reports, build (pure), run
   understand/  form (schema), hints, shortlist, understand (prompt + model call), check, periods
   rag/         document-search index (build, sync, search)
   server/      HTTP + SSE server, sessions (follow-ups keep the last form), chat logs

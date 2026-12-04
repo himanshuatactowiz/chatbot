@@ -724,7 +724,7 @@
       "form": {
         "intent": "metric",
         "metric": "total",
-        "page": "rnd"
+        "filters": [{ "field": "rndWork", "value": "yes" }]
       }
     },
     {

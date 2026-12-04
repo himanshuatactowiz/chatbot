@@ -1,9 +1,9 @@
 /**
- * The form the model fills for every question. It names a metric from the catalog, the dashboard page whose domains
- * it counts in, and the filters, grouping and period to apply. It never contains a query: code builds the query from it (metrics/build.ts).
+ * The form the model fills for every question. It names a metric from the catalog and the filters, grouping and
+ * period to apply. It never contains a query: code builds the query from it (metrics/build.ts).
  */
 import { z } from 'zod';
-import { DIM_IDS, METRIC_IDS, PAGE_IDS } from '../metrics/catalog.js';
+import { DIM_IDS, METRIC_IDS } from '../metrics/catalog.js';
 import { ALL_DATE_IDS } from '../metrics/dimensions.js';
 
 export const INTENTS = ['metric', 'record', 'search', 'clarify', 'unsupported'] as const;
@@ -18,9 +18,6 @@ export const FormSchema = z.object({
   intent: z.enum(INTENTS),
   metric: z.string().default(''),
   metricQuote: z.string().default(''),
-  /** Which dashboard page's domains to count in (metrics/pages.ts); empty = whole system. */
-  page: z.string().default(''),
-  pageQuote: z.string().default(''),
   filters: z.array(z.object({
     field: z.string(),
     value: z.string(),
@@ -74,8 +71,6 @@ export function formJsonSchema(): Record<string, unknown> {
       intent: { type: 'string', enum: [...INTENTS] },
       metric: oneOf(METRIC_IDS),
       metricQuote: str,
-      page: oneOf(PAGE_IDS),
-      pageQuote: str,
       filters: {
         type: 'array',
         items: {

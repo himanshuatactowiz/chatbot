@@ -17,7 +17,7 @@ export const TASK_METRICS: Metric[] = [
   {
     ...task, id: 'tasks', label: 'Tasks (projects)',
     aliases: ['total tasks', 'total task', 'all tasks', 'projects', 'project codes', 'tasks per department', 'poc tasks', 'dashboard tasks', 'operations projects', 'tasks assigned', 'tasks created'],
-    description: 'Task records (one per project code), R&D and Operations. Date filter: the task assign date (the task page filter) unless another date is named.',
+    description: 'Task records (one per project code), R&D and Operations. Date filter: the task assign date unless another date is named.',
     source: 'tasks collection',
     stages: [],
   },
@@ -66,7 +66,7 @@ export const TASK_METRICS: Metric[] = [
   {
     ...task, id: 'open_escalations', label: 'Open escalations', defaultDate: 'raised', unit: 'escalations',
     aliases: ['open escalations', 'escalations open', 'escalations raised', 'escalation list', 'how many escalations'],
-    description: 'Escalations stored on tasks with status Open (the Escalations page). Date filter: when the escalation was raised.',
+    description: 'Escalations stored on tasks with status Open. Date filter: when the escalation was raised.',
     source: 'backend/controllers/escalationController.js getEscalationList',
     stages: [{ $unwind: '$escalations' }, { $match: { 'escalations.status': 'Open' } }],
     extraDims: ESCALATION_DIMS,

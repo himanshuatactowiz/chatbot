@@ -32,6 +32,12 @@ export interface Dimension {
   synonyms?: Record<string, readonly string[]>;
   /** Words for the prompt, e.g. "TL", "team lead". */
   hint?: string;
+  /** A field no record stores: these stages compute it (at `path`); they run only when a question uses the field. */
+  compute?: Document[];
+  /** The compute stages read "_task.*". */
+  needsTask?: boolean;
+  /** The computed field's rule in plain words, shown in "Counted as". */
+  rule?: string;
 }
 
 export interface DateField { label: string; path: string }
@@ -50,22 +56,14 @@ export interface Measure {
 }
 
 /**
- * A dashboard page's domain set. Every page first picks its domains, then counts them per status (its cards), so the
- * same status card shows a different number on each page. An answer is page scope × metric × filters.
+ * A second count shown under a count answer: the same question asked of another metric. QA statuses use it so a
+ * domain's current status ("QA Pass now: 0") comes with the QA-round history ("QA rounds passed: 782").
  */
-export interface Page {
-  id: string;
+export interface Companion {
+  metric: string;
+  /** Filters added to the companion (field id -> value as a user would write it). */
+  filters?: Record<string, string>;
   label: string;
-  /** Words that name the page (not a status): "r&d tasks page", "r&d domains". */
-  aliases: readonly string[];
-  /** The page's rule in plain words. */
-  description: string;
-  /** Dashboard file and function the rule is copied from. */
-  source: string;
-  /** Stages that select the page's domains; they run before the metric's stages. Empty = every domain. */
-  stages: Document[];
-  /** The stages read "_task.*". */
-  needsTask?: boolean;
 }
 
 export interface Metric {
@@ -92,4 +90,6 @@ export interface Metric {
   extraDims?: Record<string, Dimension>;
   /** What one row is called in answers ("domains", "tasks", "QA rounds"...). */
   unit: string;
+  /** Another count shown beside a count answer. */
+  companion?: Companion;
 }

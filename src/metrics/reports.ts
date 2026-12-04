@@ -24,7 +24,7 @@ const QA_ROUND_STAGES: Document[] = [
 export const REPORT_METRICS: Metric[] = [
   {
     collection: 'qadatas', id: 'qa_rounds', label: 'QA dashboard rounds', unit: 'QA rounds', defaultDate: 'submitted',
-    aliases: ['qa pass rate', 'pass rate', 'qa rounds', 'qa performance', 'qa person', 'per qa person', 'qa reviewer', 'reviewed by', 'qa people performance', 'rounds passed', 'qa total'],
+    aliases: ['qa pass rate', 'pass rate', 'qa rounds', 'qa performance', 'qa person', 'per qa person', 'qa reviewer', 'reviewed by', 'qa people performance', 'rounds passed', 'qa total', 'qa dashboard', 'qa dashboard total', 'qa rounds total', 'qa skipped rounds'],
     description: 'QA dashboard rows: one per QA round linked to a domain (archived rounds of completed domains and Terminated domains without a verdict left out). A round counts as passed when its result is QA Pass (the current round passes when the domain is QA Pass, submitted or ReviewPending). Pass rate = passed / rounds.',
     source: 'backend/controllers/qaController.js getQAStats',
     stages: QA_ROUND_STAGES,
@@ -77,7 +77,7 @@ export const REPORT_METRICS: Metric[] = [
   {
     collection: 'domains', id: 'kpi_submitted', label: 'KPI submitted domains', unit: 'domains', defaultDate: 'completed', needsTask: true,
     aliases: ['kpi', 'kpi count', 'kpi domains', 'feasibility count', 'poc count', 'r&d count', 'for kpi', 'kpi benchmark'],
-    description: 'Developer KPI inputs: submitted domains of R&D-department tasks, by KPI category: R&D (moved to R&D), POC (POC task) or Feasibility (any other). Date filter: the completion date. The KPI score itself is only on the KPI page.',
+    description: 'Developer KPI inputs: submitted domains of R&D-department tasks, by KPI category: R&D (moved to R&D), POC (POC task) or Feasibility (any other). Date filter: the completion date. The KPI score itself is not computed here.',
     source: 'backend/controllers/kpi/kpiController.js getTeamCounts',
     stages: [
       { $match: { status: 'submitted', '_task.department': 'R&D' } },

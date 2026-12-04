@@ -1,5 +1,5 @@
 {
-  "source": "Chat 2026-12-03: R&D Tasks page showed In R&D 76 / Submitted 105 / Terminated 13, the bot answered 76 / 219 / 129 (whole system, then department R&D). Each dashboard page counts its own domains.",
+  "source": "Chat 2026-12-03: R&D Tasks page showed In R&D 76 / Submitted 105 / Terminated 13, the bot answered 76 / 219 / 129 (all domains, then department R&D). R&D domains (R&D task, in R&D, or moved to R&D) are the filter rndWork=yes.",
   "cases": [
     {
       "id": "page1203-01",
@@ -15,17 +15,8 @@
       "q": "how many are terminated",
       "owner": "bot",
       "status": "active",
-      "note": "No page named: whole-system count AND the R&D Tasks page count (13 on 2026-12-03) in the per-page line.",
-      "expect": {
-        "all": [
-          { "count": { "collection": "domains", "filter": { "status": "Terminated" } } },
-          { "count": { "collection": "domains", "pipeline": [
-            { "$lookup": { "from": "tasks", "localField": "taskId", "foreignField": "_id", "as": "t" } },
-            { "$match": { "status": "Terminated", "$or": [{ "t.taskType": "R&D" }, { "status": "in-R&D" }, { "inRDCount": { "$gt": 0 } }] } },
-            { "$count": "n" }
-          ] } }
-        ]
-      },
+      "note": "No R&D named: the count over every domain. The R&D Tasks page's 13 is asked as 'terminated R&D domains' (page1203-03/04).",
+      "expect": { "count": { "collection": "domains", "filter": { "status": "Terminated" } } },
       "form": { "intent": "metric", "metric": "terminated" }
     },
     {
@@ -39,7 +30,7 @@
         { "$match": { "status": "Terminated", "$or": [{ "t.taskType": "R&D" }, { "status": "in-R&D" }, { "inRDCount": { "$gt": 0 } }] } },
         { "$count": "n" }
       ] } },
-      "form": { "intent": "metric", "metric": "terminated", "page": "rnd" }
+      "form": { "intent": "metric", "metric": "terminated", "filters": [{ "field": "rndWork", "value": "yes" }] }
     },
     {
       "id": "page1203-04",
@@ -51,7 +42,7 @@
         { "$match": { "status": "Terminated", "$or": [{ "t.taskType": "R&D" }, { "status": "in-R&D" }, { "inRDCount": { "$gt": 0 } }] } },
         { "$count": "n" }
       ] } },
-      "form": { "intent": "metric", "metric": "terminated", "page": "rnd" }
+      "form": { "intent": "metric", "metric": "terminated", "filters": [{ "field": "rndWork", "value": "yes" }] }
     },
     {
       "id": "page1203-05",
@@ -64,7 +55,7 @@
         { "$match": { "$or": [{ "t.taskType": "R&D" }, { "status": "in-R&D" }, { "inRDCount": { "$gt": 0 } }] } },
         { "$count": "n" }
       ] } },
-      "form": { "intent": "metric", "metric": "total", "page": "rnd" }
+      "form": { "intent": "metric", "metric": "total", "filters": [{ "field": "rndWork", "value": "yes" }] }
     }
   ]
 }

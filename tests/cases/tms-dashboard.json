@@ -412,7 +412,7 @@
       "form": {
         "intent": "metric",
         "metric": "total",
-        "page": "rnd"
+        "filters": [{ "field": "rndWork", "value": "yes" }]
       }
     },
     {
@@ -634,12 +634,15 @@
       },
       "form": {
         "intent": "metric",
-        "metric": "total",
-        "page": "rnd_submitted",
+        "metric": "submitted",
         "filters": [
           {
             "field": "developer",
             "value": "Ajay Chauhan"
+          },
+          {
+            "field": "rndWork",
+            "value": "yes"
           }
         ]
       },

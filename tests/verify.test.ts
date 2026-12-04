@@ -181,50 +181,56 @@ describe('verifyForm', () => {
   });
 });
 
-describe('verifyForm: dashboard pages', () => {
+describe('verifyForm: R&D work, roles and follow-ups', () => {
   const noHints = { codes: [], sites: [], people: [], dates: [], enums: [] };
 
-  it('"in rnd" next to another status means the R&D page', () => {
+  const fields = (f: { filters: { field: string; value: string }[] }): string[] => f.filters.map((x) => `${x.field}=${x.value}`);
+
+  it('"in rnd" next to another status means R&D work', () => {
     const q = 'how many of the domains which are in rnd are terminated';
     const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'status', value: 'in-R&D', quote: 'in rnd' }] });
-    const { form } = verifyForm(raw, q, noHints);
-    assert.deepEqual([form.page, form.filters], ['rnd', []]);
+    assert.deepEqual(fields(verifyForm(raw, q, noHints).form), ['rndWork=yes']);
   });
 
-  it('department R&D without the word department means the R&D page on a domain metric', () => {
+  it('department R&D without the word department means R&D work on a domain metric', () => {
     const q = 'how many rnd domains are terminated';
     const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'department', value: 'R&D', quote: 'rnd' }] });
-    assert.equal(verifyForm(raw, q, noHints).form.page, 'rnd');
+    assert.deepEqual(fields(verifyForm(raw, q, noHints).form), ['rndWork=yes']);
   });
 
   it('keeps department R&D when the question says department', () => {
     const q = 'how many domains of the R&D department are terminated';
     const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'department', value: 'R&D', quote: 'R&D department' }] });
     const { form } = verifyForm(raw, q, noHints);
-    assert.deepEqual([form.page, form.filters.map((f) => f.field)], ['', ['department']]);
+    assert.deepEqual(form.filters.map((f) => f.field), ['department']);
   });
 
-  it('keeps department R&D on a task metric (tasks have no page)', () => {
+  it('keeps department R&D on a task metric', () => {
     const q = 'how many R&D tasks are there';
     const raw = FormSchema.parse({ intent: 'metric', metric: 'tasks', metricQuote: 'tasks', filters: [{ field: 'department', value: 'R&D', quote: 'R&D' }] });
     const { form } = verifyForm(raw, q, noHints);
-    assert.deepEqual([form.page, form.filters.map((f) => f.field)], ['', ['department']]);
+    assert.deepEqual(form.filters.map((f) => f.field), ['department']);
   });
 
-  it('drops a page the question does not name, and a page on a non-domain metric', () => {
-    const a = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', page: 'rnd', pageQuote: 'R&D page' }), 'how many domains are terminated', noHints);
-    assert.equal(a.form.page, '');
-    const b = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'people', metricQuote: 'people', page: 'rnd', pageQuote: 'r&d page' }), 'how many people on the r&d page', noHints);
-    assert.equal(b.form.page, '');
+  it('"assigned to QA" is the QA role, not a person called QA', () => {
+    const q = 'how many domains are currently in delay which have been assign to qa';
+    const raw = FormSchema.parse({ intent: 'metric', metric: 'currently_delayed', metricQuote: 'currently in delay', filters: [{ field: 'developer', value: 'QA', quote: 'assign to qa' }] });
+    assert.deepEqual(fields(verifyForm(raw, q, noHints).form), ['qaPersonAssigned=yes']);
   });
 
-  it('a follow-up keeps the previous page; a new question with its own subject does not', () => {
-    const previous = FormSchema.parse({ intent: 'metric', metric: 'in_rnd', metricQuote: 'in rnd', page: 'rnd', pageQuote: 'r&d tasks page' });
-    const prevQ = 'how many domains are in rnd on the r&d tasks page';
+  it('any other role in a person filter goes back to the model', () => {
+    const q = 'who reports to the TL';
+    const raw = FormSchema.parse({ intent: 'metric', metric: 'people', metricQuote: 'who', filters: [{ field: 'reportsTo', value: 'TL', quote: 'the TL' }] });
+    assert.match(verifyForm(raw, q, noHints).problem ?? '', /role, not a person/);
+  });
+
+  it('a follow-up keeps the previous computed filters; a new question with its own subject does not', () => {
+    const previous = FormSchema.parse({ intent: 'metric', metric: 'total', metricQuote: 'r&d domains', filters: [{ field: 'rndWork', value: 'yes', quote: 'r&d domains' }] });
+    const prevQ = 'how many r&d domains are there';
     const follow = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated' }), 'how many are terminated', noHints, previous, prevQ);
-    assert.equal(follow.form.page, 'rnd');
+    assert.deepEqual(fields(follow.form), ['rndWork=yes']);
     const fresh = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated' }), 'how many domains are terminated', noHints, previous, prevQ);
-    assert.equal(fresh.form.page, '');
+    assert.deepEqual(fields(fresh.form), []);
   });
 
   it('isFollowUp', () => {

@@ -2,6 +2,7 @@
  * Every filter / group-by dimension and every date field, per collection. Defined once: the prompt, the form schema,
  * the checks and the pipeline builder all read this file.
  */
+import { FEASIBILITY_STAGES, FEASIBILITY_VALUES, QA_PERSON_STAGES, QA_REVIEWED_STAGES, RND_WORK_STAGES } from './rules.js';
 import type { Collection, DateField, Dimension } from './types.js';
 
 export const DOMAIN_STATUSES = [
@@ -81,8 +82,27 @@ export const DIMENSIONS: Record<Collection, Record<string, Dimension>> = {
     postedToClient: { label: 'Posted to client', path: 'postedToClient', kind: 'bool', hint: 'yes / no' },
     postedBy: { label: 'Posted by', path: 'postedBy', kind: 'user' },
     qaSkipped: { label: 'QA skipped', path: 'qaSkipped', kind: 'bool', hint: 'yes / no' },
-    feasible: { label: 'Feasible', path: 'submission.feasible', kind: 'bool', hint: 'yes / no' },
-    partialFeasible: { label: 'Partially feasible', path: 'submission.partialFeasible', kind: 'bool', hint: 'yes / no' },
+    rndWork: {
+      label: 'R&D work', path: '_rndWork', kind: 'bool', compute: RND_WORK_STAGES, needsTask: true,
+      hint: 'yes = an R&D task, in R&D now, or moved to R&D at some point ("R&D domains")',
+      rule: 'R&D work = a domain of an R&D-type task, in status in-R&D, or moved to R&D at some point (inRDCount > 0)',
+    },
+    feasibility: {
+      label: 'Feasibility', path: '_feasibility', kind: 'enum', values: FEASIBILITY_VALUES, compute: FEASIBILITY_STAGES,
+      rule: 'Feasibility (submitted domains only) = Feasible if the submission says feasible, else Partially feasible if it says partially feasible, else Not feasible',
+    },
+    qaReviewed: {
+      label: 'Went through QA', path: '_qaReviewed', kind: 'bool', compute: QA_REVIEWED_STAGES,
+      hint: 'yes = sent to QA at least once, whatever its status now',
+      rule: 'Went through QA = the domain has a current or an earlier QA round',
+      synonyms: { yes: ['sent to qa', 'went to qa', 'gone to qa', 'went through qa', 'reviewed by qa', 'ever in qa', 'qa history'] },
+    },
+    qaPersonAssigned: {
+      label: 'Assigned to QA', path: '_qaPersonAssigned', kind: 'bool', compute: QA_PERSON_STAGES,
+      hint: 'yes = its current QA round has a QA person ("assigned to QA")',
+      rule: 'Assigned to QA = the current QA round of the domain has a QA person',
+      synonyms: { yes: ['assigned to qa', 'assign to qa', 'assigned qa person', 'with a qa person'] },
+    },
     feasibilityCategory: { label: 'Feasibility category', path: 'feasibilityCategory', kind: 'enum', values: FEASIBILITY_CATEGORIES },
     reopenReason: {
       label: 'Reopen reason', path: 'reopenReason', kind: 'enum', values: REOPEN_REASONS,

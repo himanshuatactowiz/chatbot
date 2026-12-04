@@ -1,7 +1,8 @@
 /**
  * Builds the MongoDB pipeline for a checked form. Pure: no database access, so every shape is unit-tested.
  *
- *   [live records] [join the domain's task, if anything reads _task.*] [page stages] [metric stages] [filters] [period]
+ *   [live records] [join the domain's task, if anything reads _task.*] [computed fields the question uses]
+ *   [metric stages] [filters] [period]
  *   then one of:  count  -> one $group with the row count, distinct tasks and the metric's measures
  *                 group  -> the same per value of the group-by field, largest first
  *                 list   -> the rows themselves (readable fields only)
@@ -46,10 +47,21 @@ const LIST_FIELDS: Record<string, Document> = {
   kpisnapshots: { _id: 0, year: 1, month: 1, totalEligibleDevs: 1, snapshotDate: 1 },
 };
 
+/** Computed fields (rules.ts) the question filters or groups on, once each, in the order first used. */
+function computedUsed(q: MetricQuery): { path: string; compute: Document[]; needsTask?: boolean | undefined }[] {
+  const all = [
+    ...q.filters.map((f) => ({ path: f.path, compute: f.compute, needsTask: f.needsTask })),
+    ...[q.groupBy, ...(q.groupByExtra ?? [])].map((g) => (g ? { path: g.dim.path, compute: g.dim.compute, needsTask: g.dim.needsTask } : undefined)),
+  ];
+  const out: { path: string; compute: Document[]; needsTask?: boolean | undefined }[] = [];
+  for (const c of all) if (c?.compute && !out.some((o) => o.path === c.path)) out.push({ path: c.path, compute: c.compute, needsTask: c.needsTask });
+  return out;
+}
+
 function readsTask(q: MetricQuery): boolean {
   if (q.metric.collection !== 'domains') return false;
   return Boolean(q.metric.needsTask)
-    || Boolean(q.page?.needsTask)
+    || computedUsed(q).some((c) => c.needsTask)
     || q.filters.some((f) => f.path.startsWith('_task.'))
     || Boolean(q.groupBy?.dim.path.startsWith('_task.'))
     || Boolean(q.groupByExtra?.some((g) => g.dim.path.startsWith('_task.')))
@@ -78,7 +90,7 @@ export function baseStages(q: MetricQuery, live: Document | undefined): Document
   const stages: Document[] = [];
   if (live) stages.push({ $match: live });
   if (readsTask(q)) stages.push(...JOIN_TASK);
-  if (q.page) stages.push(...q.page.stages);
+  for (const c of computedUsed(q)) stages.push(...c.compute);
   stages.push(...q.metric.stages);
   const clauses: Document[] = [];
   for (const f of q.filters) clauses.push({ [f.path]: filterCondition(f) });

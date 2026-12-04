@@ -1,0 +1,72 @@
+{
+  "source": "Chat 2026-12-04: QA questions answered 'couldn't match', 0, or 'no person called QA' while the QA Dashboard showed Total 804 / QA Pass 782. QA statuses now lead with the current status and add the QA-round count; 'sent to QA' and 'assigned to QA' are filters.",
+  "cases": [
+    {
+      "id": "qa1204-01",
+      "q": "how many domains are there which have been sent to QA",
+      "owner": "bot",
+      "status": "active",
+      "note": "Domains with a current or an earlier QA round (748 in the 2026-12-04 dump).",
+      "expect": { "count": { "collection": "domains", "filter": { "$or": [{ "qaData": { "$ne": null } }, { "qaDataHistory.0": { "$exists": true } }] } } },
+      "form": { "intent": "metric", "metric": "total", "filters": [{ "field": "qaReviewed", "value": "yes" }] }
+    },
+    {
+      "id": "qa1204-02",
+      "q": "how many domains are in qa",
+      "owner": "bot",
+      "status": "active",
+      "note": "In a QA status right now; the answer adds the domains that ever went to QA.",
+      "expect": {
+        "all": [
+          { "count": { "collection": "domains", "filter": { "status": { "$in": ["QA Pending", "Submitted For QA", "Assigned", "QA Running", "Revised File", "QA Doubt", "QA Fail", "QA Reject"] } } } },
+          { "names": ["Domains that ever went to QA"] }
+        ]
+      },
+      "form": { "intent": "metric", "metric": "in_qa_now" }
+    },
+    {
+      "id": "qa1204-03",
+      "q": "how many domains are in QA Pass",
+      "owner": "bot",
+      "status": "active",
+      "note": "Current status QA Pass (near 0: a passed domain moves on), with the QA-round count the QA Dashboard shows (782 on 2026-12-04).",
+      "expect": {
+        "all": [
+          { "count": { "collection": "domains", "filter": { "status": "QA Pass" } } },
+          { "names": ["QA rounds with result QA Pass (QA Dashboard)"] }
+        ]
+      },
+      "form": { "intent": "metric", "metric": "qa_pass" }
+    },
+    {
+      "id": "qa1204-04",
+      "q": "how many domains are submited for qa",
+      "owner": "bot",
+      "status": "active",
+      "expect": {
+        "all": [
+          { "count": { "collection": "domains", "filter": { "status": "Submitted For QA" } } },
+          { "names": ["Domains that ever went to QA"] }
+        ]
+      },
+      "form": { "intent": "metric", "metric": "submitted_for_qa" }
+    },
+    {
+      "id": "qa1204-05",
+      "q": "how many domains are currently in delay which have been assign to qa",
+      "owner": "bot",
+      "status": "active",
+      "note": "QA is a role: currently in delay AND the current QA round has a QA person. Never a person called QA.",
+      "expect": { "count": { "collection": "domains", "pipeline": [
+        { "$match": {
+          "status": { "$in": ["delayed", "in-progress", "Under-Development", "Submitted For QA", "ReviewPending", "QA Pass", "QA Fail", "QA Doubt", "QA Running", "QA Pending", "QA Reject"] },
+          "$or": [{ "status": "delayed" }, { "delayedCount": { "$gte": 1 } }, { "targetDate": { "$lt": { "$now": true } } }]
+        } },
+        { "$lookup": { "from": "qadatas", "localField": "qaData", "foreignField": "_id", "as": "qa" } },
+        { "$match": { "qa.0.assignedTo.0": { "$exists": true } } },
+        { "$count": "n" }
+      ] } },
+      "form": { "intent": "metric", "metric": "currently_delayed", "filters": [{ "field": "qaPersonAssigned", "value": "yes" }] }
+    }
+  ]
+}

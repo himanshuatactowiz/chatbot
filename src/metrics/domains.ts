@@ -1,22 +1,30 @@
 /**
- * Domain metrics: the TMS dashboard's task page cards and lists (D:/work/ACT-TMS-Dashboard, read-only).
+ * Domain metrics: the TMS dashboard's domain status cards and lists (D:/work/ACT-TMS-Dashboard, read-only).
  * A domain is one website under a task; the dashboard counts domain rows, so every answer gives the domain count
  * and the number of distinct tasks they belong to.
  */
 import type { Document } from 'mongodb';
-import { FEASIBLE_MATCH, NOT_FEASIBLE_MATCH, PARTIAL_FEASIBLE_MATCH } from './pages.js';
-import type { Metric } from './types.js';
+import { FEASIBLE_MATCH, NOT_FEASIBLE_MATCH, PARTIAL_FEASIBLE_MATCH } from './rules.js';
+import type { Companion, Metric } from './types.js';
 
-const PAGE = 'backend/controllers/taskController.js getTaskPageStats';
+const STATS = 'backend/controllers/taskController.js getTaskPageStats';
 const base = { collection: 'domains', defaultDate: 'taskAssigned', unit: 'domains' } as const;
 
 /** Cards that count one exact status. */
-const statusCard = (id: string, label: string, status: string, aliases: string[], extra = ''): Metric => ({
+const statusCard = (id: string, label: string, status: string, aliases: string[], extra = '', companion?: Companion): Metric => ({
   ...base, id, label, aliases,
   description: `Domains whose status is exactly "${status}"${extra}.`,
-  source: `${PAGE}: ${label}`,
+  source: `${STATS}: ${label}`,
   stages: [{ $match: { status } }],
+  ...(companion ? { companion } : {}),
 });
+
+/** A domain's status shows only where it is now; the QA rounds (the QA Dashboard rows) keep every result. */
+const qaRounds = (result: string): Companion => ({ metric: 'qa_rounds', filters: { qaResult: result }, label: `QA rounds with result ${result} (QA Dashboard)` });
+const everInQa: Companion = { metric: 'total', filters: { qaReviewed: 'yes' }, label: 'Domains that ever went to QA' };
+const NOW = ' right now; a domain moves on once QA is done';
+/** Statuses of a domain that is in QA right now. */
+const IN_QA_STATUSES = ['QA Pending', 'Submitted For QA', 'Assigned', 'QA Running', 'Revised File', 'QA Doubt', 'QA Fail', 'QA Reject'];
 
 /** Statuses counted by "Currently In Delay" (utils/response.js CURRENTLY_DELAYED_STATUSES). */
 const CURRENTLY_DELAYED_STATUSES = ['delayed', 'in-progress', 'Under-Development', 'Submitted For QA', 'ReviewPending', 'QA Pass', 'QA Fail', 'QA Doubt', 'QA Running', 'QA Pending', 'QA Reject'];
@@ -30,7 +38,7 @@ export const DOMAIN_METRICS: Metric[] = [
     ...base, id: 'total', label: 'All domains',
     aliases: ['total', 'all domains', 'total domains', 'all websites', 'dashboard total', 'per status', 'status wise'],
     description: 'Every domain of an existing task (the dashboard Total card).',
-    source: `${PAGE}: total`,
+    source: `${STATS}: total`,
     stages: [],
   },
   {
@@ -50,15 +58,23 @@ export const DOMAIN_METRICS: Metric[] = [
   statusCard('on_hold', 'On-Hold', 'On-Hold', ['on hold', 'on-hold', 'onhold', 'paused']),
   statusCard('terminated', 'Terminated', 'Terminated', ['terminated', 'cancelled', 'canceled']),
   statusCard('submitted', 'Submitted', 'submitted', ['submitted', 'delivered', 'completed domains', 'done']),
-  statusCard('qa_pass', 'QA Pass', 'QA Pass', ['qa pass', 'qa passed', 'passed qa']),
-  statusCard('qa_fail', 'QA Fail', 'QA Fail', ['qa fail', 'qa failed', 'failed qa']),
-  statusCard('qa_doubt', 'QA Doubt', 'QA Doubt', ['qa doubt']),
-  statusCard('qa_running', 'QA Running', 'QA Running', ['qa running', 'in qa']),
-  statusCard('qa_pending', 'QA Pending', 'QA Pending', ['qa pending', 'waiting for qa']),
-  statusCard('qa_reject', 'QA Reject', 'QA Reject', ['qa reject', 'qa rejected']),
-  statusCard('submitted_for_qa', 'Submitted For QA', 'Submitted For QA', ['submitted for qa', 'sent for qa', 'waiting in qa queue']),
-  statusCard('assigned_qa', 'Assigned (QA)', 'Assigned', ['assigned status', 'qa assigned']),
-  statusCard('revised_file', 'Revised File', 'Revised File', ['revised file', 'file revised']),
+  statusCard('qa_pass', 'QA Pass', 'QA Pass', ['qa pass', 'qa passed', 'passed qa'], NOW, qaRounds('QA Pass')),
+  statusCard('qa_fail', 'QA Fail', 'QA Fail', ['qa fail', 'qa failed', 'failed qa'], NOW, qaRounds('QA Fail')),
+  statusCard('qa_doubt', 'QA Doubt', 'QA Doubt', ['qa doubt'], NOW, qaRounds('QA Doubt')),
+  statusCard('qa_running', 'QA Running', 'QA Running', ['qa running', 'qa in progress'], NOW, qaRounds('QA Running')),
+  statusCard('qa_pending', 'QA Pending', 'QA Pending', ['qa pending', 'waiting for qa'], NOW, qaRounds('QA Pending')),
+  statusCard('qa_reject', 'QA Reject', 'QA Reject', ['qa reject', 'qa rejected'], NOW, qaRounds('QA Reject')),
+  statusCard('submitted_for_qa', 'Submitted For QA', 'Submitted For QA', ['submitted for qa', 'sent for qa', 'waiting in qa queue'], NOW, everInQa),
+  statusCard('assigned_qa', 'Assigned (QA)', 'Assigned', ['assigned status', 'qa assigned'], NOW, qaRounds('Assigned')),
+  statusCard('revised_file', 'Revised File', 'Revised File', ['revised file', 'file revised'], NOW, qaRounds('Revised File')),
+  {
+    ...base, id: 'in_qa_now', label: 'Currently in QA',
+    aliases: ['in qa', 'currently in qa', 'under qa', 'in qa now', 'being reviewed by qa', 'qa stage'],
+    description: `Domains whose status is a QA status right now: ${IN_QA_STATUSES.join(', ')}.`,
+    source: 'backend/models/Domain.js status (QA statuses)',
+    stages: [{ $match: { status: { $in: IN_QA_STATUSES } } }],
+    companion: everInQa,
+  },
   statusCard('rejected', 'Rejected', 'Rejected', ['rejected domains', 'rejected status']),
   {
     ...base, id: 'currently_delayed', label: 'Currently in delay',
@@ -71,7 +87,7 @@ export const DOMAIN_METRICS: Metric[] = [
     ...base, id: 'submitted_delayed', label: 'Submitted delayed',
     aliases: ['submitted delayed', 'submitted late', 'delivered late', 'completed late', 'submit late', 'submitted after target date'],
     description: 'Submitted domains with a developer that were delayed at some point OR completed after their target date.',
-    source: `${PAGE}: submittedDelayed`,
+    source: `${STATS}: submittedDelayed`,
     stages: [{ $match: { status: 'submitted', 'developers.0': { $exists: true }, $or: [{ delayedCount: { $gte: 1 } }, { $expr: bothDates('$gt') }] } }],
   },
   {
@@ -112,7 +128,7 @@ export const DOMAIN_METRICS: Metric[] = [
   {
     ...base, id: 'feasible', label: 'Feasible (submitted)',
     aliases: ['feasible', 'feasible domains', 'feasible tasks', 'submitted feasible', 'sales outcomes', 'sales outcome', 'in discussion', 'lost', 'client rejected'],
-    description: 'Submitted domains whose submission says feasible (also the Sales Outcomes page scope; filter or group by sales outcome for its cards).',
+    description: 'Submitted domains whose submission says feasible (filter or group by sales outcome for the sales outcome counts).',
     source: 'backend/controllers/salesOutcomeController.js FEASIBLE_SUBMITTED_MATCH',
     stages: [{ $match: FEASIBLE }],
   },
@@ -141,7 +157,7 @@ export const DOMAIN_METRICS: Metric[] = [
     ...base, id: 'project_posted', label: 'Project posted',
     aliases: ['project posted', 'projects posted', 'posted to client', 'project on board', 'on board', 'won projects'],
     description: 'Submitted, feasible domains posted to the client (set when the sales outcome is "Project on board").',
-    source: `${PAGE}: ProjectPosted`,
+    source: `${STATS}: ProjectPosted`,
     stages: [{ $match: { ...FEASIBLE, postedToClient: true } }],
   },
   {

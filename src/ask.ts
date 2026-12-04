@@ -10,18 +10,19 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Db, Document } from 'mongodb';
-import { clarifyAnswer, messageAnswer, metricAnswer, recordAnswer, type Answer, type PageCount } from './answer.js';
+import { clarifyAnswer, messageAnswer, metricAnswer, recordAnswer, type Answer, type CompanionCount } from './answer.js';
 import { loadConfig } from './config.js';
 import type { CallTiming } from './llm.js';
-import { METRICS, PAGES, WHOLE_SYSTEM } from './metrics/catalog.js';
+import { datesOf, dimsOf, getMetric, METRICS } from './metrics/catalog.js';
 import { runMetric, type MetricResult } from './metrics/run.js';
 import { searchDocs } from './rag/search.js';
 import { recordCards, type RecordRef } from './records.js';
 import { ClarifyError, UnknownValueError, type Refs } from './refs.js';
 import type { StoredDoc } from './types.js';
-import { checkForm, FormProblem, type MetricQuery } from './understand/check.js';
+import { checkForm, FormProblem, type MetricQuery, type ResolvedFilter } from './understand/check.js';
 import type { Form } from './understand/form.js';
 import { findHints, type Hints } from './understand/hints.js';
+import { semanticShortlist, shortlist, type Meaning } from './understand/shortlist.js';
 import { verifyForm } from './understand/verify.js';
 import { understand } from './understand/understand.js';
 
@@ -78,18 +79,41 @@ export function recordRefs(form: Form, hints: Hints | undefined): RecordRef[] {
 
 interface FormRun { answer: Answer; pipelines: Document[][] }
 
+const YES = /^(yes|true)$/i;
+
 /**
- * When a domain count names no page, the same count on every other dashboard page (those above 0), so a number
- * read off any page can be found in the answer: "Terminated 219 · R&D Tasks page 13".
+ * The metric's companion (metrics/types.ts) asked with the same question: the question's filters and period carry
+ * over where the companion has the same field; the ones it cannot take are named in a note. Only for counts.
  */
-async function perPageCounts(ctx: Context, q: MetricQuery, r: MetricResult): Promise<PageCount[]> {
-  if (q.page || q.metric.collection !== 'domains' || r.kind !== 'count') return [];
-  const pages = PAGES.filter((p) => p.id !== WHOLE_SYSTEM);
-  const counts = await Promise.all(pages.map(async (page) => {
-    const { result } = await runMetric(ctx.db, ctx.refs, { ...q, page });
-    return { label: page.label, rows: result.kind === 'count' ? result.rows : 0 };
-  }));
-  return counts.filter((c) => c.rows > 0);
+async function companionCount(ctx: Context, q: MetricQuery, r: MetricResult): Promise<CompanionCount | undefined> {
+  const c = q.metric.companion;
+  const metric = c && getMetric(c.metric);
+  if (!c || !metric || r.kind !== 'count') return undefined;
+  const dims = dimsOf(metric);
+  const notes: string[] = [];
+  const filters: ResolvedFilter[] = [];
+  for (const f of q.filters) {
+    const d = dims[f.dim];
+    if (d && d.path === f.path && d.kind === f.kind) filters.push(f);
+    else notes.push(`not filtered by ${f.label}`);
+  }
+  for (const [id, value] of Object.entries(c.filters ?? {})) {
+    const d = dims[id];
+    if (!d) continue;
+    const v = d.kind === 'bool' ? YES.test(value) : value;
+    filters.push({
+      dim: id, label: d.label, path: d.path, kind: d.kind, op: 'eq', values: [v], shown: [value],
+      ...(d.compute ? { compute: d.compute, ...(d.needsTask ? { needsTask: true } : {}) } : {}),
+    });
+  }
+  let period: MetricQuery['period'];
+  if (q.period) {
+    const field = Object.values(datesOf(metric)).find((d) => d.path === q.period?.field.path);
+    if (field) period = { ...q.period, field };
+    else notes.push(`not filtered by ${q.period.field.label} date`);
+  }
+  const { result } = await runMetric(ctx.db, ctx.refs, { metric, filters, show: 'count', limit: 0, notes: [], ...(period ? { period } : {}) });
+  return { label: c.label, rows: result.kind === 'count' ? result.rows : 0, unit: metric.unit, notes };
 }
 
 /**
@@ -100,7 +124,7 @@ async function answerChecked(ctx: Context, form: Form, query: MetricQuery | unde
     case 'metric': {
       const q = query as MetricQuery;
       const { result, pipelines } = await runMetric(ctx.db, ctx.refs, q);
-      return { answer: metricAnswer(q, result, await ctx.refs.excludedCount(), await perPageCounts(ctx, q, result)), pipelines };
+      return { answer: metricAnswer(q, result, await ctx.refs.excludedCount(), await companionCount(ctx, q, result)), pipelines };
     }
     case 'record':
       return { answer: recordAnswer(await recordCards(ctx.db, ctx.refs, recordRefs(form, opts.hints))), pipelines: [] };
@@ -180,7 +204,10 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   const calls: CallTiming[] = [];
   const onCall = (t: CallTiming): void => { calls.push(t); };
   opts.onStatus?.('understanding the question…');
-  let form = await understand(cfg, { question, hints, previous: opts.previous }, opts.signal, onCall);
+  // No metric alias in the question: look for metrics / filters close in meaning (embeddings) to guide the model.
+  const words = shortlist(question);
+  const meanings: Meaning[] = words.length ? [] : await semanticShortlist(cfg, question);
+  let form = await understand(cfg, { question, hints, previous: opts.previous, meanings }, opts.signal, onCall);
   let attempts = 1;
   const result = (outcome: Understood['outcome'], extra: { query?: MetricQuery | undefined; answer?: Answer } = {}): Understood =>
     ({ form, hints, outcome, attempts, problems, fixes, calls, ...extra });
@@ -197,7 +224,7 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
       if (fixable) problems.push((e as Error).message);
       if (fixable && attempts < 2) {
         opts.onStatus?.('checking the question again…');
-        form = await understand(cfg, { question, hints, previous: opts.previous, repair: { form, problem: (e as Error).message } }, opts.signal, onCall);
+        form = await understand(cfg, { question, hints, previous: opts.previous, meanings, repair: { form, problem: (e as Error).message } }, opts.signal, onCall);
         attempts++;
         continue;
       }
@@ -205,6 +232,9 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
       if (userError) return result('clarify', { answer: userError });
       if (e instanceof FormProblem) {
         logUnanswered(question, form);
+        // Ask instead of refusing when something in the catalog comes close: the user picks, the bot never guesses.
+        const options = [...new Set([...words.map((c) => c.metric.label), ...meanings.filter((m) => m.kind === 'metric').map((m) => m.label)])].slice(0, 4);
+        if (options.length) return result('clarify', { answer: clarifyAnswer("I'm not sure which number you mean. Which of these?", options) });
         return result('refused', { answer: messageAnswer('unsupported', `I couldn't match that question to something I can count reliably, so I won't guess. ${CAN_DO}`) });
       }
       throw e;
