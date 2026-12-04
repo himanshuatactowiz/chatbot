@@ -1,6 +1,6 @@
 /**
  * One readable file per chat: logs/chats/<date>/<time>_<id>.log. Each question is written with the form the model
- * filled, any problems found in it, the MongoDB pipelines that ran and the answer, so a wrong reply can be traced to
+ * filled (and what it read in the question first), any problems found in it, the MongoDB pipelines that ran and the answer, so a wrong reply can be traced to
  * the step that went wrong (understanding vs metric). CHAT_LOG=false turns it off; CHAT_LOG_DIR moves it.
  */
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -35,6 +35,7 @@ export class ChatLog {
     if (!enabled()) return;
     try {
       const L = [`\n[${stamp()}] ${error ? 'ERROR' : result?.answer.kind ?? '?'}  ${result ? `${result.seconds.toFixed(1)}s  model calls=${result.attempts}` : ''}  model=${model}`, `USER: ${question}`];
+      if (result?.reading) L.push(`READING: ${JSON.stringify(result.reading)}`);
       if (result?.form) L.push(`FORM: ${JSON.stringify(compactForm(result.form))}`);
       if (result?.fixes.length) L.push('FORM CLEAN-UPS:', ...result.fixes.map((x) => `  - ${x}`));
       if (result?.problems.length) L.push('FORM PROBLEMS:', ...result.problems.map((p) => `  - ${p}`));

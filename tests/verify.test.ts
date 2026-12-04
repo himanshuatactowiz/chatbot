@@ -1,242 +1,128 @@
 /**
- * Unit tests for quote-based form verification (src/understand/verify.ts) and synonym-based enum hints.
- * No database, no model.
+ * Unit tests for the structural checks (src/understand/verify.ts): every item of the reading is used exactly once,
+ * and list / grouping / ranking / period come from the reading. No database, no model, no word matching.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Refs } from '../src/refs.js';
-import { FormSchema } from '../src/understand/form.js';
-import { findHints } from '../src/understand/hints.js';
-import { isFollowUp, quoteIn, verifyForm } from '../src/understand/verify.js';
+import { emptyForm, FormSchema } from '../src/understand/form.js';
+import type { Candidate, Entry, Item, Matched } from '../src/understand/match.js';
+import { emptyReading, type Reading } from '../src/understand/read.js';
+import { PickSchema, type Choice } from '../src/understand/understand.js';
+import { buildForm, listPrevious, recordsForm } from '../src/understand/verify.js';
 
-const PEOPLE = ['Ajay Chauhan', 'Ajay Prajapati', 'Vaibhav Kot', 'Khushbu Kumari'];
-const fakeRefs = {
-  codesIn: async (t: string) => [...new Set([...t.matchAll(/\b(RD|OPS)-(\d+)\b/gi)].map((m) => `${(m[1] as string).toUpperCase()}-${m[2] as string}`))],
-  urlsIn: (t: string) => Refs.prototype.urlsIn.call(undefined, t),
-  people: async () => PEOPLE.map((name) => ({ name })),
-} as unknown as Refs;
+const c = (entry: Entry, score = 0.8): Candidate => ({ entry, score });
+const metric = (id: string, label = id): Entry => ({ kind: 'metric', id, label, text: label });
+const value = (id: string, v: string): Entry => ({ kind: 'value', id, value: v, label: `${id}: ${v}`, text: v });
+const field = (id: string, dimKind: Entry['dimKind'] = 'user'): Entry => ({ kind: 'field', id, label: id, dimKind, text: id });
 
-describe('quoteIn', () => {
-  it('matches ignoring case, whitespace and punctuation', () => {
-    assert.equal(quoteIn('On-Hold', 'how many domains are on hold?'), true);
-    assert.equal(quoteIn('RD-655', 'what is the status of rd 655'), true);
+const item = (n: number, text: string, candidates: Entry[], extra: Partial<Item> = {}): Item =>
+  ({ n, source: 'condition', text, negated: false, candidates: candidates.map((e) => c(e)), ...extra });
+const matched = (items: Item[], extra: Partial<Matched> = {}): Matched => ({ items, metrics: [c(metric('total'))], breakdown: [], measure: [], ...extra });
+const choice = (x: Partial<Choice>): Choice => PickSchema.parse(x);
+const reading = (x: Partial<Reading> = {}): Reading => emptyReading({ summary: 's', ...x });
+
+const QA_RUNNING = item(1, 'status QA Running', [metric('qa_running'), metric('in_qa_now'), value('qaPersonAssigned', 'yes')]);
+
+describe('buildForm: each item used exactly once', () => {
+  it('a filter with no item is dropped (no invented "assigned to QA")', () => {
+    const v = buildForm(choice({ metric: 'qa_running', metricItems: [1], filters: [{ item: 9, field: 'qaPersonAssigned', value: 'yes', op: 'eq' }] }), reading(), matched([QA_RUNNING]));
+    assert.deepEqual(v.form.filters, []);
+    assert.equal(v.problem, undefined);
+    assert.ok(v.fixes.some((f) => f.includes('no item 9')));
   });
 
-  it('allows typos with similarity >= 0.85', () => {
-    assert.equal(quoteIn('under development', 'how many domains are under devlopment?'), true);
+  it('an item already used by the metric cannot also be a filter', () => {
+    const v = buildForm(choice({ metric: 'qa_running', metricItems: [1], filters: [{ item: 1, field: 'qaPersonAssigned', value: 'yes', op: 'eq' }] }), reading(), matched([QA_RUNNING]));
+    assert.deepEqual(v.form.filters, []);
+    assert.ok(v.fixes.some((f) => f.includes('already used')));
   });
 
-  it('allows non-contiguous word quotes like "tasks completed" from "tasks are completed"', () => {
-    assert.equal(quoteIn('tasks completed', 'how many tasks are completed'), true);
-    assert.equal(quoteIn('tasks not completed yet', 'how many tasks are not completed yet'), true);
+  it('a filter field must be one of its item\'s candidates', () => {
+    const v = buildForm(choice({ metric: 'total', filters: [{ item: 1, field: 'developer', value: 'QA', op: 'eq' }] }), reading(), matched([QA_RUNNING]));
+    assert.deepEqual(v.form.filters, []);
+    assert.match(v.problem ?? '', /item 1 "status QA Running" is not used/);
   });
 
-  it('rejects missing or empty quotes', () => {
-    assert.equal(quoteIn('', 'how many domains are open?'), false);
-    assert.equal(quoteIn('last month', 'how many domains are open?'), false);
-    assert.equal(quoteIn('all', 'how many domains are open?'), false);
-  });
-});
-
-describe('verifyForm', () => {
-  it('removes a filter, groupBy or period whose quote is missing from the question', async () => {
-    const q = 'how many domains are on hold?';
-    const hints = await findHints(q, fakeRefs);
-    const raw = FormSchema.parse({
-      intent: 'metric',
-      metric: 'on_hold',
-      metricQuote: 'on hold',
-      filters: [{ field: 'developer', value: 'developer', quote: '' }, { field: 'status', value: 'all', quote: 'all' }],
-      groupBy: 'status',
-      groupByQuote: 'per status',
-      period: 'last_month',
-      periodQuote: 'last month',
-      dateField: 'created',
-    });
-    const { form, fixes } = verifyForm(raw, q, hints);
-    assert.equal(form.metric, 'on_hold');
-    assert.deepEqual(form.filters, []);
-    assert.equal(form.groupBy, '');
-    assert.equal(form.period, '');
-    assert.equal(form.dateField, '');
-    assert.ok(fixes.length >= 4);
+  it('an item the chosen metric stands for counts as used even if not listed', () => {
+    const v = buildForm(choice({ metric: 'qa_running' }), reading(), matched([QA_RUNNING]));
+    assert.equal(v.problem, undefined);
+    assert.equal(v.form.metric, 'qa_running');
   });
 
-  it('drops timeBucket when groupByQuote is missing', async () => {
-    const q = 'how many tasks were created?';
-    const hints = await findHints(q, fakeRefs);
-    const raw = FormSchema.parse({
-      intent: 'metric',
-      metric: 'tasks',
-      metricQuote: 'tasks',
-      timeBucket: 'month',
-      groupByQuote: 'per month',
-    });
-    const { form, fixes } = verifyForm(raw, q, hints);
-    assert.equal(form.timeBucket, '');
-    assert.ok(fixes.some((x) => x.includes('timeBucket')));
+  it('an unused item is a problem for the one repair', () => {
+    const delayed = item(2, 'assigned to a QA person', [value('qaPersonAssigned', 'yes')]);
+    const v = buildForm(choice({ metric: 'qa_running', metricItems: [1] }), reading(), matched([QA_RUNNING, delayed]));
+    assert.match(v.problem ?? '', /item 2/);
   });
 
-  it('drops unquoted aggregates and having clauses', async () => {
-    const q = 'how many domains are open?';
-    const hints = await findHints(q, fakeRefs);
-    const raw = FormSchema.parse({
-      intent: 'metric',
-      metric: 'open',
-      metricQuote: 'open',
-      aggregates: [{ fn: 'avg', field: 'delayedCount', quote: 'average delay' }],
-      having: [{ metric: 'count', op: 'gte', value: 5, quote: 'at least 5' }],
-    });
-    const { form, fixes } = verifyForm(raw, q, hints);
-    assert.deepEqual(form.aggregates, []);
-    assert.deepEqual(form.having, []);
-    assert.ok(fixes.length >= 2);
+  it('bool values come from the candidate; negated items become "ne"', () => {
+    const sent = item(1, 'sent to QA', [value('qaReviewed', 'yes')], { negated: true });
+    const v = buildForm(choice({ metric: 'total', filters: [{ item: 1, field: 'qaReviewed', value: '', op: 'eq' }] }), reading(), matched([sent]));
+    assert.deepEqual(v.form.filters, [{ field: 'qaReviewed', value: 'yes', op: 'ne' }]);
   });
 
-  it('keeps values whose quote has a typo', async () => {
-    const q = 'how many domains are under devlopment?';
-    const hints = await findHints(q, fakeRefs);
-    const raw = FormSchema.parse({
-      intent: 'metric',
-      metric: 'under_development',
-      metricQuote: 'under development',
-    });
-    const { form, problem } = verifyForm(raw, q, hints);
-    assert.equal(form.metric, 'under_development');
-    assert.equal(problem, undefined);
+  it('a person item fills a user field with the name', () => {
+    const rahul = item(1, 'Rahul Shah (developer)', [field('developer'), field('tl')], { source: 'name', nameKind: 'person' });
+    const v = buildForm(choice({ metric: 'on_hold', filters: [{ item: 1, field: 'developer', value: 'Rahul Shah', op: 'eq' }] }), reading(), matched([rahul]));
+    assert.deepEqual(v.form.filters, [{ field: 'developer', value: 'Rahul Shah', op: 'eq' }]);
+    assert.equal(v.problem, undefined);
   });
 
-  it('raises a FormProblem when a recognised code is left unused', async () => {
-    const q = 'what is the target date of RD-655?';
-    const hints = await findHints(q, fakeRefs);
-    const raw = FormSchema.parse({
-      intent: 'metric',
-      metric: 'total',
-      metricQuote: 'target date',
-    });
-    const { problem } = verifyForm(raw, q, hints);
-    assert.ok(problem && problem.includes('RD-655'));
+  it('a status filter on a metric that sets status is dropped', () => {
+    const it1 = item(1, 'terminated', [value('status', 'Terminated'), metric('terminated')]);
+    const v = buildForm(choice({ metric: 'on_hold', filters: [{ item: 1, field: 'status', value: 'Terminated', op: 'eq' }] }), reading(), matched([it1]));
+    assert.deepEqual(v.form.filters, []);
+    assert.ok(v.fixes.some((f) => f.includes('redundant')));
   });
 
-  it('keeps follow-ups quoting the previous question or carrying over fields', async () => {
-    const prevQ = 'how many domains are open last month per status?';
-    const prev = FormSchema.parse({
-      intent: 'metric',
-      metric: 'open',
-      metricQuote: 'open',
-      period: 'last_month',
-      periodQuote: 'last month',
-      groupBy: 'status',
-      groupByQuote: 'per status',
-    });
-    const q = 'and for Ajay Chauhan?';
-    const hints = await findHints(q, fakeRefs);
-    const raw = FormSchema.parse({
-      ...prev,
-      filters: [{ field: 'developer', value: 'Ajay Chauhan', quote: 'Ajay Chauhan' }],
-    });
-    const { form, problem } = verifyForm(raw, q, hints, prev, prevQ);
-    assert.equal(problem, undefined);
-    assert.equal(form.period, 'last_month');
-    assert.equal(form.groupBy, 'status');
-    assert.equal(form.filters.length, 1);
-  });
-
-  it('keeps only the quoted words for person filters so partial names ask instead of guessing', async () => {
-    const q = 'how many domains is Ajay working on';
-    const hints = await findHints(q, fakeRefs);
-    const raw = FormSchema.parse({
-      intent: 'metric',
-      metric: 'total',
-      metricQuote: 'domains',
-      filters: [{ field: 'developer', value: 'Ajay Chauhan', quote: 'Ajay' }],
-    });
-    const { form, problem } = verifyForm(raw, q, hints);
-    assert.equal(problem, undefined);
-    assert.equal(form.filters[0]?.value, 'Ajay');
-  });
-
-  it('drops redundant status filter when the metric already sets status', async () => {
-    const q = 'how many domains are waiting for review';
-    const hints = await findHints(q, fakeRefs);
-    const raw = FormSchema.parse({
-      intent: 'metric',
-      metric: 'review_pending',
-      metricQuote: 'waiting for review',
-      filters: [{ field: 'status', value: 'ReviewPending', quote: 'waiting for review' }],
-    });
-    const { form, problem } = verifyForm(raw, q, hints);
-    assert.equal(problem, undefined);
-    assert.deepEqual(form.filters, []);
-  });
-
-  it('recognises enum values from catalog synonyms in hints', async () => {
-    const q = 'how many deals did we not win?';
-    const hints = await findHints(q, fakeRefs);
-    assert.ok(hints.enums.some((e) => e.field === 'salesOutcome' && e.value === 'Lost'));
-
-    const q2 = 'how many people lead a team?';
-    const hints2 = await findHints(q2, fakeRefs);
-    assert.ok(hints2.enums.some((e) => e.field === 'role' && e.value === 'TL'));
+  it('no metric is a problem', () => {
+    assert.match(buildForm(choice({}), reading(), matched([])).problem ?? '', /no metric/);
   });
 });
 
-describe('verifyForm: R&D work, roles and follow-ups', () => {
-  const noHints = { codes: [], sites: [], people: [], dates: [], enums: [] };
-
-  const fields = (f: { filters: { field: string; value: string }[] }): string[] => f.filters.map((x) => `${x.field}=${x.value}`);
-
-  it('"in rnd" next to another status means R&D work', () => {
-    const q = 'how many of the domains which are in rnd are terminated';
-    const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'status', value: 'in-R&D', quote: 'in rnd' }] });
-    assert.deepEqual(fields(verifyForm(raw, q, noHints).form), ['rndWork=yes']);
+describe('buildForm: the reading decides list, grouping, ranking and period', () => {
+  const none = matched([]);
+  it('"list" lists, without the model choosing it', () => {
+    assert.equal(buildForm(choice({ metric: 'qa_running' }), reading({ action: 'list' }), none).form.show, 'list');
+    assert.equal(buildForm(choice({ metric: 'qa_running' }), reading({ action: 'count' }), none).form.show, 'count');
   });
-
-  it('department R&D without the word department means R&D work on a domain metric', () => {
-    const q = 'how many rnd domains are terminated';
-    const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'department', value: 'R&D', quote: 'rnd' }] });
-    assert.deepEqual(fields(verifyForm(raw, q, noHints).form), ['rndWork=yes']);
+  it('breakdown takes the first candidate field the metric has', () => {
+    const m = matched([], { breakdown: [[c(field('nope')), c(field('developer')), c(field('tl'))]] });
+    const v = buildForm(choice({ metric: 'kpi_submitted' }), reading({ action: 'breakdown', breakdownBy: ['who'], ranking: { order: 'least', top: 10 } }), m);
+    assert.equal(v.form.groupBy, 'developer');
+    assert.deepEqual([v.form.sortBy, v.form.includeZero, v.form.limit, v.form.show], ['count_asc', true, 10, 'count']);
   });
-
-  it('keeps department R&D when the question says department', () => {
-    const q = 'how many domains of the R&D department are terminated';
-    const raw = FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated', filters: [{ field: 'department', value: 'R&D', quote: 'R&D department' }] });
-    const { form } = verifyForm(raw, q, noHints);
-    assert.deepEqual(form.filters.map((f) => f.field), ['department']);
+  it('period tokens are validated; invalid ones dropped', () => {
+    const ok = buildForm(choice({ metric: 'tasks' }), reading({ time: { period: '2026-03', from: '', to: '', which: 'created', bucket: '' } }), none).form;
+    assert.deepEqual([ok.period, ok.dateField], ['2026-03', 'created']);
+    const bad = buildForm(choice({ metric: 'open' }), reading({ time: { period: 'someday', from: '', to: '', which: '', bucket: '' } }), none);
+    assert.equal(bad.form.period, '');
+    assert.ok(bad.fixes.some((f) => f.includes('invalid period')));
   });
+});
 
-  it('keeps department R&D on a task metric', () => {
-    const q = 'how many R&D tasks are there';
-    const raw = FormSchema.parse({ intent: 'metric', metric: 'tasks', metricQuote: 'tasks', filters: [{ field: 'department', value: 'R&D', quote: 'R&D' }] });
-    const { form } = verifyForm(raw, q, noHints);
-    assert.deepEqual(form.filters.map((f) => f.field), ['department']);
+describe('follow-ups', () => {
+  const prev = FormSchema.parse({ intent: 'metric', metric: 'qa_running', filters: [{ field: 'rndWork', value: 'yes' }] });
+  it('"which are those 3 tasks" lists the previous answer', () => {
+    const f = listPrevious(prev);
+    assert.deepEqual([f.metric, f.show, f.filters.length], ['qa_running', 'list', 1]);
   });
-
-  it('"assigned to QA" is the QA role, not a person called QA', () => {
-    const q = 'how many domains are currently in delay which have been assign to qa';
-    const raw = FormSchema.parse({ intent: 'metric', metric: 'currently_delayed', metricQuote: 'currently in delay', filters: [{ field: 'developer', value: 'QA', quote: 'assign to qa' }] });
-    assert.deepEqual(fields(verifyForm(raw, q, noHints).form), ['qaPersonAssigned=yes']);
+  it('a change keeps the previous filters and metric unless replaced', () => {
+    const ajay = item(1, 'Ajay', [field('developer')], { source: 'name', nameKind: 'person' });
+    const v = buildForm(choice({ filters: [{ item: 1, field: 'developer', value: 'Ajay', op: 'eq' }] }), reading({ followUp: 'change_previous' }), matched([ajay]), prev);
+    assert.equal(v.form.metric, 'qa_running');
+    assert.deepEqual(v.form.filters.map((x) => x.field), ['rndWork', 'developer']);
   });
-
-  it('any other role in a person filter goes back to the model', () => {
-    const q = 'who reports to the TL';
-    const raw = FormSchema.parse({ intent: 'metric', metric: 'people', metricQuote: 'who', filters: [{ field: 'reportsTo', value: 'TL', quote: 'the TL' }] });
-    assert.match(verifyForm(raw, q, noHints).problem ?? '', /role, not a person/);
+  it('a new question does not keep the previous filters', () => {
+    const v = buildForm(choice({ metric: 'on_hold' }), reading(), matched([]), prev);
+    assert.deepEqual(v.form.filters, []);
   });
+});
 
-  it('a follow-up keeps the previous computed filters; a new question with its own subject does not', () => {
-    const previous = FormSchema.parse({ intent: 'metric', metric: 'total', metricQuote: 'r&d domains', filters: [{ field: 'rndWork', value: 'yes', quote: 'r&d domains' }] });
-    const prevQ = 'how many r&d domains are there';
-    const follow = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated' }), 'how many are terminated', noHints, previous, prevQ);
-    assert.deepEqual(fields(follow.form), ['rndWork=yes']);
-    const fresh = verifyForm(FormSchema.parse({ intent: 'metric', metric: 'terminated', metricQuote: 'terminated' }), 'how many domains are terminated', noHints, previous, prevQ);
-    assert.deepEqual(fields(fresh.form), []);
-  });
-
-  it('isFollowUp', () => {
-    assert.equal(isFollowUp('how many are terminated'), true);
-    assert.equal(isFollowUp('and for Ajay?'), true);
-    assert.equal(isFollowUp('list them'), true);
-    assert.equal(isFollowUp('how many domains are on hold'), false);
+describe('details', () => {
+  it('names become records', () => {
+    const f = recordsForm(reading({ kind: 'details', names: [{ kind: 'project', text: 'RD-655', as: '' }, { kind: 'person', text: 'Ajay', as: '' }] }));
+    assert.deepEqual(f.records, [{ kind: 'task', key: 'RD-655' }, { kind: 'user', key: 'Ajay' }]);
+    assert.equal(emptyForm('record').intent, f.intent);
   });
 });

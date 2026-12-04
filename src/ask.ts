@@ -1,10 +1,11 @@
 /**
  * The whole question -> answer flow, as one plain function:
  *
- *   understandQuestion: hints (no model) -> understand (model fills the form) -> verify + check (code), one repair
+ *   understandQuestion: read (model: the intent) -> match (code: candidates by meaning) -> pick (model: metric and
+ *                       filters from the candidates) -> verify + check (code), one repair
  *   then:               run (MongoDB) -> answer (templates)
  *
- * The form goes back to the model once if it was filled wrongly. Ambiguous questions get a clarifying question;
+ * The choice goes back to the model once if it was wrong. Ambiguous questions get a clarifying question;
  * questions no metric answers get "I can't answer that yet" (and are logged to data/unanswered.jsonl).
  */
 import { appendFileSync, mkdirSync } from 'node:fs';
@@ -20,11 +21,12 @@ import { recordCards, type RecordRef } from './records.js';
 import { ClarifyError, UnknownValueError, type Refs } from './refs.js';
 import type { StoredDoc } from './types.js';
 import { checkForm, FormProblem, type MetricQuery, type ResolvedFilter } from './understand/check.js';
-import type { Form } from './understand/form.js';
+import { emptyForm, type Form } from './understand/form.js';
 import { findHints, type Hints } from './understand/hints.js';
-import { semanticShortlist, shortlist, type Meaning } from './understand/shortlist.js';
-import { verifyForm } from './understand/verify.js';
-import { understand } from './understand/understand.js';
+import { matcherFor, unmatched, type Matched } from './understand/match.js';
+import { read, type Reading } from './understand/read.js';
+import { pick, type PickInput } from './understand/understand.js';
+import { buildForm, listPrevious, recordsForm } from './understand/verify.js';
 
 export interface Context { db: Db; refs: Refs; docs: () => readonly StoredDoc[] }
 
@@ -41,7 +43,8 @@ export interface AskOptions {
 export interface AskResult {
   answer: Answer;
   form?: Form;
-  /** Model calls used to fill the form (1, or 2 after a repair). */
+  reading?: Reading;
+  /** Model calls used (read + pick, + 1 repair). */
   attempts: number;
   /** Problems found in the forms the model wrote (for the log). */
   problems: string[];
@@ -170,19 +173,22 @@ const groundOf = (question: string, prev: Previous | undefined): string =>
   [question, prev?.question ?? '', ...(prev?.form.filters.map((f) => f.value) ?? [])].join(' ');
 
 export interface Understood {
-  /** The last form the model filled (after the clean-ups in verify.ts). */
+  /** The form the question became (after the checks in verify.ts). */
   form: Form;
+  /** What the model read in the question (step 1), for logs and tests. */
+  reading?: Reading | undefined;
   /** The checked metric query, when the form is a metric question that passed the checks. */
   query?: MetricQuery | undefined;
   hints: Hints;
   /**
    * ok: the form passed the checks and will be answered (it may itself be a clarify / unsupported form);
-   * clarify: the question names an ambiguous person or an unknown value (answer asks the user);
+   * clarify: the question names an ambiguous person or an unknown value, or nothing in the catalog means what it says;
    * refused: the form still failed the checks after the repair (answer says "I couldn't match…").
    */
   outcome: 'ok' | 'clarify' | 'refused';
   /** The reply for clarify / refused. */
   answer?: Answer;
+  /** Model calls used (read + pick, + 1 repair). */
   attempts: number;
   problems: string[];
   fixes: string[];
@@ -191,9 +197,17 @@ export interface Understood {
 
 export interface UnderstandOptions { previous?: Previous | undefined; signal?: AbortSignal | undefined; onStatus?: ((text: string) => void) | undefined }
 
+/** Labels of the closest catalog entries, for "Which of these do you mean?". */
+function closest(m: Matched, items = m.items): string[] {
+  const labels = [...items.flatMap((i) => i.candidates.map((c) => c.entry.label)), ...m.metrics.map((c) => c.entry.label)];
+  return [...new Set(labels)].slice(0, 4);
+}
+
 /**
- * Question -> checked form: hints, the model, the clean-ups and checks, and one repair. Used by ask() and by
- * tests/forms.ts, so the runner measures exactly what production does.
+ * Question -> checked form, intent first:
+ *   read (model: what the user wants, in plain terms) -> match (code: catalog entries close in meaning)
+ *   -> pick (model: metric and filters, only from those candidates) -> verify + check (code), one repair.
+ * Used by ask() and by tests/forms.ts, so the runner measures exactly what production does.
  */
 export async function understandQuestion(ctx: Context, question: string, opts: UnderstandOptions = {}): Promise<Understood> {
   const cfg = loadConfig();
@@ -204,17 +218,45 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   const calls: CallTiming[] = [];
   const onCall = (t: CallTiming): void => { calls.push(t); };
   opts.onStatus?.('understanding the question…');
-  // No metric alias in the question: look for metrics / filters close in meaning (embeddings) to guide the model.
-  const words = shortlist(question);
-  const meanings: Meaning[] = words.length ? [] : await semanticShortlist(cfg, question);
-  let form = await understand(cfg, { question, hints, previous: opts.previous, meanings }, opts.signal, onCall);
-  let attempts = 1;
+  const reading = await read(cfg, { question, previous: opts.previous }, opts.signal, onCall);
+  let form: Form = emptyForm('unsupported');
   const result = (outcome: Understood['outcome'], extra: { query?: MetricQuery | undefined; answer?: Answer } = {}): Understood =>
-    ({ form, hints, outcome, attempts, problems, fixes, calls, ...extra });
-
-  for (;;) {
+    ({ form, reading, hints, outcome, attempts: calls.length, problems, fixes, calls, ...extra });
+  const checked = async (): Promise<Understood> => {
     try {
-      const v = verifyForm(form, question, hints, opts.previous?.form, opts.previous?.question);
+      return result('ok', { query: await checkFilled(ctx, form, groundText, hints) });
+    } catch (e) {
+      const userError = userErrorAnswer(e);
+      if (userError) return result('clarify', { answer: userError });
+      throw e;
+    }
+  };
+
+  // Answers that need no choice of metric.
+  if (reading.followUp === 'list_previous' && opts.previous?.form.intent === 'metric') {
+    form = listPrevious(opts.previous.form);
+    fixes.push('listed the previous answer');
+    return checked();
+  }
+  if (reading.kind === 'details') { form = recordsForm(reading); return checked(); }
+  if (reading.kind === 'search') { form = emptyForm('search'); return checked(); }
+  if (reading.kind === 'other') { form = emptyForm('unsupported'); return checked(); }
+
+  const matched = await matcherFor(cfg).match(reading);
+  const lost = unmatched(matched, cfg.minScore);
+  if (lost.length) {
+    const options = closest(matched, lost);
+    logUnanswered(question, form);
+    if (options.length) return result('clarify', { answer: clarifyAnswer(`I'm not sure what you mean by "${lost[0]?.text ?? question}". Which of these?`, options) });
+    return result('refused', { answer: messageAnswer('unsupported', `I couldn't match that question to something I can count reliably, so I won't guess. ${CAN_DO}`) });
+  }
+
+  opts.onStatus?.('choosing what to count…');
+  const input: PickInput = { question, reading, matched, previous: opts.previous };
+  let choice = await pick(cfg, input, opts.signal, onCall);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const v = buildForm(choice, reading, matched, opts.previous?.form);
       fixes.push(...v.fixes);
       form = v.form;
       if (v.problem) throw new FormProblem(v.problem);
@@ -222,18 +264,17 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
     } catch (e) {
       const fixable = e instanceof FormProblem || (e instanceof UnknownValueError && form.intent === 'metric');
       if (fixable) problems.push((e as Error).message);
-      if (fixable && attempts < 2) {
+      if (fixable && attempt < 2) {
         opts.onStatus?.('checking the question again…');
-        form = await understand(cfg, { question, hints, previous: opts.previous, meanings, repair: { form, problem: (e as Error).message } }, opts.signal, onCall);
-        attempts++;
+        choice = await pick(cfg, { ...input, repair: { pick: choice, problem: (e as Error).message } }, opts.signal, onCall);
         continue;
       }
       const userError = userErrorAnswer(e);
       if (userError) return result('clarify', { answer: userError });
       if (e instanceof FormProblem) {
         logUnanswered(question, form);
-        // Ask instead of refusing when something in the catalog comes close: the user picks, the bot never guesses.
-        const options = [...new Set([...words.map((c) => c.metric.label), ...meanings.filter((m) => m.kind === 'metric').map((m) => m.label)])].slice(0, 4);
+        // Ask instead of refusing: the user picks among the closest entries, the bot never guesses.
+        const options = closest(matched);
         if (options.length) return result('clarify', { answer: clarifyAnswer("I'm not sure which number you mean. Which of these?", options) });
         return result('refused', { answer: messageAnswer('unsupported', `I couldn't match that question to something I can count reliably, so I won't guess. ${CAN_DO}`) });
       }
@@ -246,7 +287,7 @@ export async function ask(ctx: Context, question: string, opts: AskOptions = {})
   const started = Date.now();
   const u = await understandQuestion(ctx, question, opts);
   const done = (answer: Answer, pipelines: Document[][] = []): AskResult =>
-    ({ answer, form: u.form, attempts: u.attempts, problems: u.problems, fixes: u.fixes, pipelines, seconds: (Date.now() - started) / 1000 });
+    ({ answer, form: u.form, ...(u.reading ? { reading: u.reading } : {}), attempts: u.attempts, problems: u.problems, fixes: u.fixes, pipelines, seconds: (Date.now() - started) / 1000 });
   if (u.answer) return done(u.answer);
   opts.onStatus?.(u.form.intent === 'search' ? 'searching the project records…' : 'counting…');
   try {

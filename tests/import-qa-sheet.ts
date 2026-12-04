@@ -1,17 +1,17 @@
 /**
- * Turns a QA sheet (copied from the spreadsheet as tab-separated text) into test cases in tests/cases/.
+ * Turns a QA sheet (copied from the spreadsheet as tab-separated text) into test cases in tests/cases.json.
  *
  *   npx tsx tests/import-qa-sheet.ts <sheet.tsv> [--date 2026-12-02]
  *
  * Expected columns (matched by header text, any order): "Question", "Bot Response", "Expected", "Status", "Remarks".
  * Cells copied from a spreadsheet may be quoted and span several lines; both are handled. Each new question becomes a
  * case with status "awaiting-expectation" and QA's expected value in `qaExpected`; a developer then writes `expect`
- * (plain Mongo, see tests/cases.ts) and sets status "active". Questions already in any case file are skipped.
+ * (plain Mongo, see tests/cases.ts) and sets status "active". Questions already in tests/cases.json are skipped.
  * Without a header row the columns are taken in the order above.
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { CASES_DIR, loadCaseFiles, type FileCase } from './cases.js';
+import { CASES_FILE, readCasesFile } from './cases.js';
 
 const args = process.argv.slice(2);
 const file = args.find((a) => !a.startsWith('--'));
@@ -55,11 +55,12 @@ const col = (name: string, fallback: number): number => {
 };
 const cQ = col('question', 0); const cBot = col('bot', 1); const cExp = col('expected', 2); const cStatus = col('status', 3); const cRemarks = col('remark', 5);
 
-const known = new Set(loadCaseFiles().map((c) => key(c.q)));
-const out = resolve(CASES_DIR, `qa-${date}.json`);
-const existing = existsSync(out) ? (JSON.parse(readFileSync(out, 'utf8')) as { source?: string; cases: FileCase[] }) : { source: `QA sheet ${date}`, cases: [] };
+const all = readCasesFile();
+const known = new Set(all.cases.map((c) => key(c.q)));
+const group = `qa-${date}`;
+all.sources[group] ??= `QA sheet ${date}`;
 const prefix = `qa${date.slice(5, 7)}${date.slice(8, 10)}`;
-let next = existing.cases.length + 1;
+let next = all.cases.filter((c) => c.group === group).length + 1;
 let added = 0; let skipped = 0;
 
 for (const r of rows.slice(hasHeader ? 1 : 0)) {
@@ -69,8 +70,9 @@ for (const r of rows.slice(hasHeader ? 1 : 0)) {
   known.add(key(q));
   const remarks = clean(r[cRemarks]);
   const qaStatus = clean(r[cStatus]);
-  existing.cases.push({
+  all.cases.push({
     id: `${prefix}-${String(next++).padStart(2, '0')}`,
+    group,
     q,
     status: 'awaiting-expectation',
     ...(clean(r[cExp]) ? { qaExpected: clean(r[cExp]) } : {}),
@@ -80,5 +82,5 @@ for (const r of rows.slice(hasHeader ? 1 : 0)) {
   added++;
 }
 
-writeFileSync(out, JSON.stringify(existing, null, 2) + '\n', 'utf8');
-console.log(`${added} case(s) added to ${out}${skipped ? `, ${skipped} already in tests/cases` : ''}. Write "expect" for each and set status "active".`);
+writeFileSync(CASES_FILE, JSON.stringify(all, null, 2) + '\n', 'utf8');
+console.log(`${added} case(s) added to ${CASES_FILE}${skipped ? `, ${skipped} already there` : ''}. Write "expect" for each and set status "active".`);

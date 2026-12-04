@@ -21,20 +21,19 @@
 import 'dotenv/config';
 import { execSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { understandQuestion, type Context, type Understood } from '../src/ask.js';
 import { CONFIG_PATH, loadConfig } from '../src/config.js';
 import { closeDb, connectDb } from '../src/db.js';
 import { checkOllama, modelInfo, type CallTiming } from '../src/llm.js';
 import { Refs } from '../src/refs.js';
 import { compactForm, FormSchema, type Form } from '../src/understand/form.js';
-import { caseFileHash, caseFileSplits, CASES_DIR, loadCaseFiles, SPLITS, type Split } from './cases.js';
+import { CASES_FILE, casesHash, loadCases, SPLITS, type Split } from './cases.js';
 import { FORM_FIELDS as FIELDS, resolveRecordKeys, wrongFields } from './form-compare.js';
 import { resultKey } from './result-compare.js';
 
 process.env['NO_QUERY_LOG'] = '1';
 const filter = process.argv.slice(2).map((a) => a.toLowerCase());
-const cases = loadCaseFiles().filter((c) => c.form && (!filter.length || filter.some((f) => `${c.id} ${c.q}`.toLowerCase().includes(f))));
+const cases = loadCases().filter((c) => c.form && (!filter.length || filter.some((f) => `${c.id} ${c.q}`.toLowerCase().includes(f))));
 
 const now = new Date();
 const cfg = loadConfig();
@@ -65,7 +64,7 @@ const header = {
   baseUrl: cfg.baseUrl,
   git: { sha: git('rev-parse HEAD'), dirty: git('status --porcelain') !== '' },
   node: process.version,
-  caseFiles: caseFileSplits().map((f) => ({ ...f, sha256: caseFileHash(resolve(CASES_DIR, f.file)) })),
+  caseFile: { file: CASES_FILE, sha256: casesHash() },
   filter,
   cases: cases.length,
 };
@@ -73,7 +72,7 @@ say(`forms report ${header.date}`);
 say(`config     ${header.config.path}${header.config.exists ? '' : ' (MISSING)'}`);
 say(`chat model ${header.chatModel} @ ${short(header.chatDigest)}   embed ${header.embedModel} @ ${short(header.embedDigest)}   ${header.baseUrl}`);
 say(`git        ${header.git.sha.slice(0, 10)}${header.git.dirty ? ' (dirty)' : ''}   node ${header.node}   now ${header.now}`);
-for (const f of header.caseFiles) say(`cases      ${f.file} [${f.split}] sha256 ${f.sha256.slice(0, 16)}`);
+say(`cases      ${header.caseFile.file} sha256 ${header.caseFile.sha256.slice(0, 16)}`);
 say(`${cases.length} cases${filter.length ? ` (filter: ${filter.join(' ')})` : ''}\n`);
 
 type Outcome = Understood['outcome'] | 'error';

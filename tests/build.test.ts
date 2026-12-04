@@ -1,4 +1,4 @@
-/** Pure tests: catalog integrity, form schema, shortlist, periods and pipeline shapes. No database, no model. */
+/** Pure tests: catalog integrity, form schema, matching by meaning (stub embedder), periods and pipeline shapes. No database, no model. */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildPipeline } from '../src/metrics/build.js';
@@ -7,10 +7,11 @@ import { DATE_FIELDS, DIMENSIONS } from '../src/metrics/dimensions.js';
 import { RND_WORK_STAGES, QA_REVIEWED_STAGES } from '../src/metrics/rules.js';
 import type { ResolvedFilter } from '../src/understand/check.js';
 import type { MetricQuery } from '../src/understand/check.js';
-import { formJsonSchema, FormSchema } from '../src/understand/form.js';
+import { FormSchema } from '../src/understand/form.js';
+import { buildEntries, Matcher, unmatched, type Embedder } from '../src/understand/match.js';
 import { datesIn, rangePeriod, resolvePeriod } from '../src/understand/periods.js';
-import { shortlist } from '../src/understand/shortlist.js';
-import { systemPrompt, userPrompt } from '../src/understand/understand.js';
+import { emptyReading, readSystemPrompt } from '../src/understand/read.js';
+import { fieldChoices, metricChoices, pickJsonSchema, pickSystemPrompt, pickUserPrompt } from '../src/understand/understand.js';
 
 const q = (id: string, extra: Partial<MetricQuery> = {}): MetricQuery => ({ metric: getMetric(id)!, filters: [], show: 'count', limit: 0, notes: [], ...extra });
 
@@ -30,8 +31,8 @@ describe('catalog', () => {
     for (const m of METRICS.filter((x) => x.companion)) assert.ok(getMetric(m.companion!.metric), m.id);
   });
   it('nothing about dashboard pages reaches the model', () => {
-    assert.doesNotMatch(systemPrompt('2026-12-04'), /\bpages?\b/i);
-    assert.equal('page' in (formJsonSchema() as { properties: Record<string, unknown> }).properties, false);
+    assert.doesNotMatch(readSystemPrompt('2026-12-04'), /\bpages?\b/i);
+    assert.doesNotMatch(pickSystemPrompt(), /\bpages?\b/i);
   });
   it('rate measures exist', () => {
     for (const m of METRICS.filter((x) => x.rate)) assert.ok(m.measures?.some((x) => x.id === m.rate?.measure), m.id);
@@ -39,36 +40,66 @@ describe('catalog', () => {
 });
 
 describe('form schema', () => {
-  it('offers exactly the catalog ids and dimensions as enums', () => {
-    const s = formJsonSchema() as { properties: Record<string, { enum?: string[]; items?: { properties: { field: { enum: string[] } } } }> };
-    assert.deepEqual(s.properties['metric']?.enum, ['', ...METRIC_IDS]);
-    assert.deepEqual(s.properties['groupBy']?.enum, ['', ...DIM_IDS]);
-    assert.deepEqual(s.properties['filters']?.items?.properties.field.enum, DIM_IDS);
-  });
   it('fills defaults', () => {
     const f = FormSchema.parse({ intent: 'metric', metric: 'open' });
     assert.deepEqual([f.filters, f.show, f.period], [[], 'count', '']);
   });
+  it('ignores the old quote fields of saved forms', () => {
+    const f = FormSchema.parse({ intent: 'metric', metric: 'open', metricQuote: 'open', filters: [{ field: 'developer', value: 'Ajay', quote: 'Ajay' }] });
+    assert.deepEqual(f.filters, [{ field: 'developer', value: 'Ajay', op: 'eq' }]);
+    assert.equal('metricQuote' in f, false);
+  });
 });
 
-describe('shortlist', () => {
-  const top = (s: string): string | undefined => shortlist(s)[0]?.metric.id;
-  for (const [question, id] of [
-    ['which domains are overdue?', 'currently_delayed'],
-    ['how many task is in submitted delayed?', 'submitted_delayed'],
-    ['how many task is on-hold ?', 'on_hold'],
-    ['give count of total not feasible domain ?', 'not_feasible'],
-    ['how many feasible domains have no sales outcome yet?', 'no_sales_outcome'],
-    ['show qa pass rate per person', 'qa_rounds'],
-    ['how many domains were ever reopened?', 'ever_reopened'],
-  ] as const) it(`${question} -> ${id}`, () => assert.equal(top(question), id));
-  for (const [question, id] of [
-    ['how many domains are in qa', 'in_qa_now'],
-    ['how many domains are in QA Pass', 'qa_pass'],
-    ['qa dashboard total', 'qa_rounds'],
-  ] as const) it(`${question} -> includes ${id}`, () => assert.ok(shortlist(question).some((c) => c.metric.id === id)));
-  it('puts the likely metrics in the prompt', () => {
-    assert.match(userPrompt({ question: 'which domains are overdue', hints: { codes: [], sites: [], people: [], dates: [], enums: [] } }), /currently_delayed/);
+/** A stand-in for the embedding model: bag of words, so "QA Running" is close to entries that say "QA Running". */
+const WORD = /[a-z0-9&]+/g;
+const bag: Embedder = async (texts) => {
+  const vocab = new Map<string, number>();
+  const all = [...buildEntries().map((e) => e.text), ...texts];
+  for (const t of all) for (const w of t.toLowerCase().match(WORD) ?? []) if (!vocab.has(w)) vocab.set(w, vocab.size);
+  return texts.map((t) => {
+    const v = new Array<number>(vocab.size).fill(0);
+    for (const w of t.toLowerCase().match(WORD) ?? []) v[vocab.get(w)!]! += 1;
+    const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+    return v.map((x) => x / n);
+  });
+};
+
+describe('matching by meaning', () => {
+  const matcher = new Matcher(bag);
+  const reading = (conditions: string[], extra = {}) => emptyReading({ summary: 'count domains', conditions: conditions.map((meaning) => ({ meaning, negated: false })), ...extra });
+
+  it('has an entry for every metric, and no status value that has its own metric', () => {
+    const entries = buildEntries();
+    for (const id of METRIC_IDS) assert.ok(entries.some((e) => e.kind === 'metric' && e.id === id), id);
+    assert.equal(entries.some((e) => e.kind === 'value' && e.id === 'status' && e.value === 'QA Running'), false);
+    assert.ok(entries.some((e) => e.kind === 'value' && e.id === 'qaPersonAssigned' && e.value === 'yes'));
+  });
+  it('numbers each condition and name, with candidates', async () => {
+    const m = await matcher.match(reading(['status QA Running'], { names: [{ kind: 'person', text: 'Rahul Shah', as: 'developer' }] }));
+    assert.deepEqual(m.items.map((i) => [i.n, i.source]), [[1, 'condition'], [2, 'name']]);
+    assert.ok(m.items[0]!.candidates.some((c) => c.entry.kind === 'metric' && c.entry.id === 'qa_running'));
+    assert.ok(m.items[1]!.candidates.every((c) => c.entry.kind === 'field' && c.entry.dimKind === 'user'));
+    assert.equal(m.items[1]!.candidates[0]?.entry.id, 'developer');
+  });
+  it('project codes stand for the project field', async () => {
+    const m = await matcher.match(reading([], { names: [{ kind: 'project', text: 'RD-655', as: '' }] }));
+    assert.equal(m.items[0]?.candidates[0]?.entry.id, 'project');
+  });
+  it('a condition nothing is close to is reported, not guessed', async () => {
+    const m = await matcher.match(reading(['zzz qqq']));
+    assert.deepEqual(unmatched(m, 0.3).map((i) => i.text), ['zzz qqq']);
+  });
+  it('the pick schema offers only the candidates of this question', async () => {
+    const m = await matcher.match(reading(['status QA Running']));
+    const input = { question: 'list the tasks in qa running', reading: reading(['status QA Running']), matched: m };
+    const metrics = metricChoices(input);
+    const s = pickJsonSchema(metrics, fieldChoices(m)) as { properties: Record<string, { enum?: string[] }> };
+    assert.ok(metrics.includes('qa_running'));
+    assert.ok(metrics.length < METRIC_IDS.length);
+    assert.deepEqual(s.properties['metric']?.enum, ['', ...metrics]);
+    assert.match(pickUserPrompt(input), /1\. "status QA Running"/);
+    assert.ok(DIM_IDS.length > 0);
   });
 });
 

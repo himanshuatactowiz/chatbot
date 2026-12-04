@@ -1,11 +1,11 @@
 /**
- * Test cases kept as data: tests/cases/*.json, one file per QA round (QA sheets, wrong answers from the chat logs).
- * golden.ts runs them next to its inline cases. Expectations are plain MongoDB (never the bot's own glossary or
- * macros), evaluated live, so a case stays right as the data changes and a wrong bot definition fails the test.
+ * Test cases kept as data, all in one file: tests/cases.json. Expectations are plain MongoDB (never the bot's own
+ * glossary or macros), evaluated live, so a case stays right as the data changes and a wrong bot definition fails.
  *
- * Case file: { "split"?, "source": "...", "cases": [ { id, q, qaExpected?, botAnswered?, owner?, status, note?, expect? } ] }
- *   split "tuned" (default)   cases the prompt, catalog and examples may be tuned on
- *   split "heldout"           frozen (hash in tests/frozen-cases.json): never tuned on, never used as an example
+ * tests/cases.json: { "about", "sources": { group: "where these cases came from" }, "cases": [ case, ... ] }
+ * case: { id, group, split?, q, qaExpected?, botAnswered?, owner?, status, note?, expect?, form?, alsoAccept? }
+ *   split "tuned" (default)   cases the prompts, catalog and examples may be tuned on
+ *   split "heldout"           frozen (hash per case id in tests/frozen-cases.json): never tuned on, never an example
  *   split "paraphrase"        the 2026-12-01 paraphrase set: written as held-out, then looked at while tuning, so
  *                             reported as its own bucket and not trusted as held-out
  *   status "active"                 counts as PASS / FAIL
@@ -29,7 +29,7 @@
  * answers it directly (no model) and checks `expect`, which verifies the metric catalog on its own.
  */
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ObjectId, type Db, type Document } from 'mongodb';
 import type { Refs } from '../src/refs.js';
@@ -49,6 +49,9 @@ export type FileExpect =
 
 export interface FileCase {
   id: string;
+  /** Where the case came from: a key of `sources` (a QA sheet, a chat log, the dashboard cards…). */
+  group: string;
+  split?: Split;
   q: string;
   status: CaseStatus;
   qaExpected?: string;
@@ -68,29 +71,34 @@ export interface FileCase {
 export type Split = 'tuned' | 'heldout' | 'paraphrase';
 export const SPLITS: readonly Split[] = ['tuned', 'heldout', 'paraphrase'];
 
-interface CaseFile { split?: Split; source?: string; cases: FileCase[] }
+export interface CasesFile { about?: string; sources: Record<string, string>; cases: FileCase[] }
 
 export interface Verdict { ok: boolean; detail: string }
 
-export const CASES_DIR = resolve(process.cwd(), 'tests', 'cases');
+export const CASES_FILE = resolve(process.cwd(), 'tests', 'cases.json');
 
-/** SHA-256 of a case file with line endings normalised (a Windows checkout hashes the same as a Linux one). */
-export const caseFileHash = (path: string): string => createHash('sha256').update(readFileSync(path, 'utf8').replace(/\r\n/g, '\n')).digest('hex');
+/** SHA-256 of a text with line endings normalised (a Windows checkout hashes the same as a Linux one). */
+const sha = (text: string): string => createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
 
-/** The case-file names of a directory and their split, without the cases. */
-export function caseFileSplits(dir = CASES_DIR): { file: string; split: Split }[] {
-  return readdirSync(dir).filter((f) => f.endsWith('.json')).sort()
-    .map((file) => ({ file, split: (JSON.parse(readFileSync(resolve(dir, file), 'utf8')) as CaseFile).split ?? 'tuned' }));
+/** SHA-256 of the case file. */
+export const casesHash = (path = CASES_FILE): string => sha(readFileSync(path, 'utf8'));
+
+/** SHA-256 of one case, for freezing held-out cases. */
+export const caseHash = (c: FileCase): string => sha(JSON.stringify(c));
+
+export function readCasesFile(path = CASES_FILE): CasesFile {
+  return JSON.parse(readFileSync(path, 'utf8')) as CasesFile;
 }
 
-export function loadCaseFiles(dir = CASES_DIR): (FileCase & { file: string; split: Split })[] {
-  let files: string[];
-  try { files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { return []; }
-  return files.flatMap((file) => {
-    const parsed = JSON.parse(readFileSync(resolve(dir, file), 'utf8')) as CaseFile;
-    const split = parsed.split ?? 'tuned';
-    if (!SPLITS.includes(split)) throw new Error(`${file}: unknown split "${String(split)}"`);
-    return parsed.cases.map((c) => ({ ...c, file, split }));
+export function loadCases(path = CASES_FILE): (FileCase & { split: Split })[] {
+  const { cases } = readCasesFile(path);
+  const ids = new Set<string>();
+  return cases.map((c) => {
+    if (ids.has(c.id)) throw new Error(`tests/cases.json: case id ${c.id} is used twice`);
+    ids.add(c.id);
+    const split = c.split ?? 'tuned';
+    if (!SPLITS.includes(split)) throw new Error(`${c.id}: unknown split "${String(split)}"`);
+    return { ...c, split };
   });
 }
 

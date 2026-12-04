@@ -1,0 +1,141 @@
+/**
+ * Step 1 of understanding: the model reads the question and says what the user wants, in plain terms: count or list,
+ * of what, under which conditions, for whom, when, and whether it follows up on the previous answer. It sees no
+ * metric catalog and no field ids, only general facts about the TMS, so it describes the intent instead of guessing
+ * ids. Code then finds the metrics and filters that mean the same (match.ts) and the model picks among them
+ * (understand.ts).
+ */
+import { z } from 'zod';
+import type { Config } from '../config.js';
+import { chatJson, type Message, type OnCall } from '../llm.js';
+import { DOMAIN_STATUSES, ROLES } from '../metrics/dimensions.js';
+import { compactForm, type Form } from './form.js';
+import { PERIOD_HELP } from './periods.js';
+
+export const KINDS = ['data', 'details', 'search', 'other'] as const;
+export const ACTIONS = ['count', 'list', 'breakdown'] as const;
+export const NAME_KINDS = ['person', 'project', 'website', 'poc', 'annotation'] as const;
+export const ORDERS = ['', 'most', 'least', 'latest', 'oldest'] as const;
+export const BUCKETS = ['', 'day', 'week', 'month', 'year'] as const;
+export const FOLLOW_UPS = ['new', 'change_previous', 'list_previous'] as const;
+export const DATE_WHICH = ['', 'created', 'completed', 'target', 'assigned', 'developerAssigned', 'taskAssigned', 'reopened', 'posted'] as const;
+
+const TimeSchema = z.object({
+  period: z.string().default(''),
+  from: z.string().default(''),
+  to: z.string().default(''),
+  which: z.string().default(''),
+  bucket: z.enum(BUCKETS).catch(''),
+});
+const RankingSchema = z.object({ order: z.enum(ORDERS).catch(''), top: z.number().int().min(0).max(500).catch(0) });
+const MeasureSchema = z.object({ fn: z.enum(['', 'sum', 'avg', 'min', 'max']).catch(''), of: z.string().default('') });
+const PerGroupSchema = z.object({ op: z.enum(['', 'gt', 'gte', 'lt', 'lte', 'eq']).catch(''), value: z.number().catch(0) });
+
+export const ReadingSchema = z.object({
+  kind: z.enum(KINDS).catch('data'),
+  summary: z.string().default(''),
+  action: z.enum(ACTIONS).catch('count'),
+  things: z.string().default(''),
+  conditions: z.array(z.object({ meaning: z.string(), negated: z.boolean().default(false) })).default([]),
+  names: z.array(z.object({ kind: z.enum(NAME_KINDS), text: z.string(), as: z.string().default('') })).default([]),
+  time: TimeSchema.default({ period: '', from: '', to: '', which: '', bucket: '' }),
+  breakdownBy: z.array(z.string()).default([]),
+  ranking: RankingSchema.default({ order: '', top: 0 }),
+  measure: MeasureSchema.default({ fn: '', of: '' }),
+  perGroup: PerGroupSchema.default({ op: '', value: 0 }),
+  followUp: z.enum(FOLLOW_UPS).catch('new'),
+});
+
+export type Reading = z.infer<typeof ReadingSchema>;
+
+export const emptyReading = (over: Partial<Reading> = {}): Reading => ReadingSchema.parse({ ...over });
+
+const str = { type: 'string' };
+const oneOf = (values: readonly string[]): Record<string, unknown> => ({ type: 'string', enum: [...values] });
+
+export function readingJsonSchema(): Record<string, unknown> {
+  return {
+    type: 'object',
+    properties: {
+      kind: oneOf(KINDS),
+      summary: str,
+      action: oneOf(ACTIONS),
+      things: str,
+      conditions: { type: 'array', items: { type: 'object', properties: { meaning: str, negated: { type: 'boolean' } }, required: ['meaning'] } },
+      names: { type: 'array', items: { type: 'object', properties: { kind: oneOf(NAME_KINDS), text: str, as: str }, required: ['kind', 'text'] } },
+      time: { type: 'object', properties: { period: str, from: str, to: str, which: oneOf(DATE_WHICH), bucket: oneOf(BUCKETS) } },
+      breakdownBy: { type: 'array', items: str },
+      ranking: { type: 'object', properties: { order: oneOf(ORDERS), top: { type: 'integer' } } },
+      measure: { type: 'object', properties: { fn: oneOf(['', 'sum', 'avg', 'min', 'max']), of: str } },
+      perGroup: { type: 'object', properties: { op: oneOf(['', 'gt', 'gte', 'lt', 'lte', 'eq']), value: { type: 'number' } } },
+      followUp: oneOf(FOLLOW_UPS),
+    },
+    required: ['kind', 'summary', 'action', 'conditions', 'followUp'],
+  };
+}
+
+export function readSystemPrompt(today: string): string {
+  return `You read a question about the TMS (task management system) and write down what the user wants, as JSON. You do not answer it.
+
+THE TMS
+A task (a project, with a code like RD-655) has domains (websites). Developers work on domains, then QA reviews them. A domain has one status at a time: ${DOMAIN_STATUSES.join(', ')}. The team also has escalations, POCs, annotations, QA rounds (each review of a domain by QA, with a result), QA errors and doubts, activity logs and KPI targets. People have a role: ${ROLES.join(', ')}. A role is never a person's name.
+
+FIELDS
+- kind: data (a number, list or breakdown) | details (facts about one named task, website, person, POC or annotation) | search (what project texts say: descriptions, scope, requirements) | other (not about the TMS).
+- summary: the question rewritten as one clear sentence, typos fixed, follow-ups made complete (e.g. "count domains whose status is QA Running").
+- action: count | list ("list", "which", "show me", "give me the …", "what are those") | breakdown ("per X", "X wise", "by X", "who has the most").
+- things: what is counted or listed, in plain words (domains, tasks, people, QA rounds, escalations…). "Tasks" asked about a status means the same as domains.
+- conditions: every condition the user puts on the things, one per item, as a short clean phrase with typos fixed: a status ("status QA Running"), a state ("currently in QA", "sent to QA", "assigned to a QA person", "R&D work", "delayed now"), a type or value ("feasible", "department R&D", "role Developer", "platform app"), a number ("delay count more than 2"). Not the things themselves, not names, not dates, not the breakdown. negated: true when the user excludes it ("not", "except", "without").
+- names: real people, project codes, websites, POCs or annotations written in the question, copied as written. as: how a person relates ("developer", "TL", "manager", "QA person", "reports to", "posted by", "assigned by"; empty if not said). Roles alone ("QA", "the TL", "developers") are conditions, not names.
+- time: period as one token (${PERIOD_HELP}), or from/to as YYYY-MM-DD for "between A and B"; which: the date it applies to only if the question names it (created, completed, target/due, assigned, reopened, posted); bucket for "month by month", "per week", "daily".
+- breakdownBy: what to break down by, in plain words ("developer", "TL", "status", "region"). "who" means the person doing the work, usually "developer".
+- ranking: order most | least | latest | oldest; top: N for "top N", else 0.
+- measure: fn sum | avg | min | max and of (the number), for "average delay count" etc.
+- perGroup: for thresholds on a breakdown ("developers with more than 5 domains"): op and value.
+- followUp: new | change_previous (keeps the previous question and changes part of it: "and for Ajay?", "what about last month", "how many are terminated") | list_previous (asks to list or show the previous answer's items: "which are those 3 tasks", "list them", "show me those").
+Leave out everything the question does not say.
+
+EXAMPLES
+how many tasks are currently in qa -> {"kind":"data","summary":"count tasks that are currently in QA","action":"count","things":"tasks","conditions":[{"meaning":"currently in QA"}],"followUp":"new"}
+list me the tasks which are in qa running -> {"kind":"data","summary":"list tasks whose status is QA Running","action":"list","things":"tasks","conditions":[{"meaning":"status QA Running"}],"followUp":"new"}
+how many qa has been submited -> {"kind":"data","summary":"count domains submitted for QA","action":"count","things":"domains","conditions":[{"meaning":"submitted for QA"}],"followUp":"new"}
+domains currently in delay that are assigned to QA -> {"kind":"data","summary":"count domains currently delayed that have a QA person assigned","action":"count","things":"domains","conditions":[{"meaning":"currently delayed"},{"meaning":"assigned to a QA person"}],"followUp":"new"}
+terminated R&D domains of Rahul Shah per status -> {"kind":"data","summary":"count terminated R&D-work domains of developer Rahul Shah per status","action":"breakdown","things":"domains","conditions":[{"meaning":"terminated"},{"meaning":"R&D work"}],"names":[{"kind":"person","text":"Rahul Shah","as":"developer"}],"breakdownBy":["status"],"followUp":"new"}
+who has the least KPI submitted domains last month -> {"kind":"data","summary":"developers with the fewest KPI submitted domains last month","action":"breakdown","things":"domains","conditions":[{"meaning":"KPI submitted"}],"time":{"period":"last_month"},"breakdownBy":["developer"],"ranking":{"order":"least","top":10},"followUp":"new"}
+how many developers are there -> {"kind":"data","summary":"count people with role Developer","action":"count","things":"people","conditions":[{"meaning":"role Developer"}],"followUp":"new"}
+what is the target date of RD-655 -> {"kind":"details","summary":"details of task RD-655","action":"count","names":[{"kind":"project","text":"RD-655"}],"followUp":"new"}
+(after a question about QA Running) which are those 3 tasks -> {"kind":"data","summary":"list the tasks of the previous answer","action":"list","followUp":"list_previous"}
+(after a question about on-hold domains) and for Ajay? -> {"kind":"data","summary":"count on-hold domains of Ajay","action":"count","names":[{"kind":"person","text":"Ajay"}],"followUp":"change_previous"}
+
+Today is ${today}.`;
+}
+
+export interface ReadInput { question: string; previous?: { question: string; form: Form } | undefined }
+
+export function readUserPrompt(input: ReadInput): string {
+  const lines: string[] = [];
+  if (input.previous) lines.push(`Previous question: ${input.previous.question}`, `What it counted: ${JSON.stringify(compactForm(input.previous.form))}`);
+  lines.push(`Question: ${input.question}`);
+  return lines.join('\n');
+}
+
+export async function read(cfg: Config, input: ReadInput, signal?: AbortSignal, onCall?: OnCall): Promise<Reading> {
+  const messages: Message[] = [
+    { role: 'system', content: readSystemPrompt(new Date().toISOString().slice(0, 10)) },
+    { role: 'user', content: readUserPrompt(input) },
+  ];
+  const raw = await chatJson(cfg, messages, readingJsonSchema(), signal, onCall, 'read');
+  const parsed = ReadingSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`The model's reading did not match the schema: ${parsed.error.message.slice(0, 300)}`);
+  return cleanReading(parsed.data);
+}
+
+/** Drops empty items the model wrote. */
+export function cleanReading(r: Reading): Reading {
+  return {
+    ...r,
+    conditions: r.conditions.filter((c) => c.meaning.trim()),
+    names: r.names.filter((n) => n.text.trim()),
+    breakdownBy: r.breakdownBy.filter((b) => b.trim()),
+  };
+}

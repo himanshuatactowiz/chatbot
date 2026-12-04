@@ -1,86 +1,62 @@
-import 'dotenv/config';
+// Restores db-dump/ (written by dump-db.mjs) into a MongoDB database, replacing its collections.
+// Usage: node scripts/restore-db.mjs [targetUri] [targetDb]
+// Defaults: RESTORE_URI / RESTORE_DB env vars, else mongodb://127.0.0.1:27017 and tms_live.
 import { createReadStream } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { createGunzip } from 'node:zlib';
+import { createInterface } from 'node:readline';
 import { MongoClient } from 'mongodb';
 import { EJSON } from 'bson';
 
-const args = Object.fromEntries(
-  process.argv.slice(2).map((arg) => {
-    const [k, ...rest] = arg.replace(/^--/, '').split('=');
-    return [k, rest.join('=') || 'true'];
-  }),
-);
+const TARGET_URI = process.argv[2] || process.env.RESTORE_URI || 'mongodb://127.0.0.1:27017';
+const TARGET_DB = process.argv[3] || process.env.RESTORE_DB || 'tms_live';
+const IN_DIR = join(process.cwd(), 'db-dump');
+const BATCH = 1000;
 
-const MONGO_URI = args.uri || process.env.MONGO_URI || 'mongodb://localhost:27017/ACT-TaskManagement';
-const MONGO_DB = args.db || process.env.MONGO_DB || 'ACT-TaskManagement';
-const DUMP_DIR = join(process.cwd(), 'db-dump');
-const BATCH_SIZE = 1000;
+const indexes = JSON.parse(await readFile(join(IN_DIR, '_indexes.json'), 'utf8'));
+const files = (await readdir(IN_DIR)).filter((f) => f.endsWith('.ejson.gz')).sort();
 
-const files = (await readdir(DUMP_DIR)).filter((f) => f.endsWith('.ejson.gz')).sort();
-if (files.length === 0) {
-  console.error('No .ejson.gz files found in db-dump/');
-  process.exit(1);
-}
-
-let allIndexes = {};
-try {
-  allIndexes = JSON.parse(await readFile(join(DUMP_DIR, '_indexes.json'), 'utf8'));
-} catch {
-  // Optional
-}
-
-const client = new MongoClient(MONGO_URI);
+const client = new MongoClient(TARGET_URI);
 await client.connect();
 
 try {
-  const db = client.db(MONGO_DB);
+  const db = client.db(TARGET_DB);
   let totalDocs = 0;
 
   for (const file of files) {
     const name = file.replace(/\.ejson\.gz$/, '');
     const col = db.collection(name);
-
     await col.drop().catch(() => {});
-    await db.createCollection(name).catch(() => {});
+    await db.createCollection(name);
 
-    const rl = createInterface({
-      input: createReadStream(join(DUMP_DIR, file)).pipe(createGunzip()),
-      crlfDelay: Infinity,
-    });
-
+    const lines = createInterface({ input: createReadStream(join(IN_DIR, file)).pipe(createGunzip()), crlfDelay: Infinity });
     let batch = [];
     let count = 0;
-
-    for await (const line of rl) {
+    for await (const line of lines) {
       if (!line.trim()) continue;
       batch.push(EJSON.parse(line, { relaxed: false }));
-      if (batch.length >= BATCH_SIZE) {
+      if (batch.length >= BATCH) {
         await col.insertMany(batch, { ordered: false });
         count += batch.length;
         batch = [];
       }
     }
-    if (batch.length > 0) {
+    if (batch.length) {
       await col.insertMany(batch, { ordered: false });
       count += batch.length;
     }
 
-    const indexes = (allIndexes[name] || []).filter((idx) => idx.name !== '_id_');
-    for (const idx of indexes) {
-      const { key, name: idxName, v, ns, ...opts } = idx;
-      await col.createIndex(key, { name: idxName, ...opts }).catch((err) => {
-        console.warn(`  [warn] index ${name}.${idxName}: ${err.message}`);
-      });
-    }
+    const specs = (indexes[name] || [])
+      .filter((ix) => ix.name !== '_id_')
+      .map(({ v, ns, ...spec }) => spec);
+    if (specs.length) await col.createIndexes(specs);
 
     totalDocs += count;
-    console.log(`  ${name.padEnd(22)} ${String(count).padStart(7)} docs restored`);
+    console.log(`  ${name.padEnd(22)} ${String(count).padStart(7)} docs  ${specs.length} indexes`);
   }
 
-  console.log(`\nRestored ${files.length} collections (${totalDocs} docs) into ${MONGO_DB} at ${MONGO_URI}`);
+  console.log(`\nRestored ${files.length} collections (${totalDocs} docs) into ${TARGET_DB}`);
 } finally {
   await client.close();
 }

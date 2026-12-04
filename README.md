@@ -3,28 +3,33 @@
 Answers questions about the ACT Task Management System (tasks, domains, people, QA) from its MongoDB database, with
 a local model (Ollama).
 
-## How it works: the model fills a form, code computes the number
+## How it works: intent first, then a form, code computes the number
 
 The model never writes a database query. Every business number is defined once, in code, as a **metric**
-(`src/metrics/`), ported from the TMS dashboard's own backend rules. For each question the model only fills a small
-form:
+(`src/metrics/`), ported from the TMS dashboard's own backend rules. Each question becomes a small form:
 
 ```json
 { "intent": "metric", "metric": "currently_delayed", "filters": [{"field": "developer", "value": "Ajay Chauhan"}],
   "period": "last_month", "groupBy": "", "show": "count" }
 ```
 
-Code checks the form, resolves names, codes and values against the database, builds the pipeline and writes the
-answer from a template. The metric, filter fields and group-by are enums in the JSON schema the model must follow,
-so it cannot name a metric that does not exist. A question that fits no metric gets "I can't answer that yet" (and
-is logged to `data/unanswered.jsonl`), never a guess.
+Nothing matches the question's words against word lists. The model first says what the user wants (step 1); code
+finds the catalog entries that mean the same, by embeddings (step 2); the model then picks only among those (step 3),
+with a JSON schema built for that question, so it cannot name a metric or field that is not a candidate. Code checks
+the choice by structure (step 4), resolves names, codes and values against the database, builds the pipeline and
+writes the answer from a template. A question nothing in the catalog comes close to gets a question back with the
+closest options (and is logged to `data/unanswered.jsonl`), never a guess.
 
 ```
 question
-  -> hints            project codes, websites, people, dates, enum values (no model) src/understand/hints.ts
-  -> understand       one model call fills the form with evidence quotes              src/understand/understand.ts
-  -> verify           drop values without a matching quote; flag unused hints (no model) src/understand/verify.ts
-  -> check            form vs catalog; names/values resolved; one repair call if wrong  src/understand/check.ts
+  -> read             model: kind, count/list/breakdown, things, conditions, names,   src/understand/read.ts
+                      period, breakdown, ranking, follow-up (no catalog in the prompt)
+  -> match            code: each condition / name / breakdown -> closest metrics,     src/understand/match.ts
+                      field values and fields by meaning (embeddings, no word lists)
+  -> pick             model: metric + filters, only from the numbered candidates      src/understand/understand.ts
+  -> verify           code: every condition used exactly once; list, grouping,        src/understand/verify.ts
+                      ranking and period set from the reading; one repair call
+  -> check            form vs catalog; names/values resolved in the database          src/understand/check.ts
   -> route
        metric         build pipeline -> MongoDB -> template answer                     src/metrics/build.ts, run.ts
        record         fixed card for a task / website / person                         src/records.ts
@@ -32,6 +37,10 @@ question
        clarify        a question back, with options
        unsupported    "I can't answer that yet" + what it can answer
 ```
+
+Follow-ups are read, not guessed from words: "and for Ajay?" changes the previous form; "which are those 3 tasks" lists
+the previous answer. Chat logs (`logs/chats/`) show the reading, the form and every clean-up, so a wrong answer can be
+traced to the step that went wrong.
 
 Every answer shows **Understood: …** (metric, filters, period, grouping) and **How this is counted** (the rule and
 the dashboard file it comes from), so a wrong interpretation is visible at once.
@@ -56,9 +65,10 @@ Settings: `config/model.json` (re-read on every question): `chatModel`, `embedMo
 ## Adding a question type
 
 1. Add a metric to `src/metrics/domains.ts`, `tasks.ts` or `reports.ts`: id, label, aliases, description, source,
-   stages (and measures for report-style metrics).
+   stages (and measures for report-style metrics). Label, aliases and description are the text that is embedded to
+   find it by meaning: describe it the way people ask for it.
 2. Add its plain-MongoDB truth to `tests/metrics.test.ts`.
-3. Add example questions with their expected form and answer to a file in `tests/cases/`.
+3. Add example questions with their expected form and answer to `tests/cases.json`.
 4. Run the tests below, then `npx tsx scripts/metrics-table.ts` and paste the table into this README.
 
 New filter or group-by fields go in `src/metrics/dimensions.ts`; they become available to every metric of that
@@ -68,16 +78,16 @@ collection.
 
 | Command | Needs | Checks |
 | --- | --- | --- |
-| `npm test` | MongoDB (pure parts run without) | quote-based form verification (`tests/verify.test.ts`), catalog integrity, form schema, shortlist, periods, pipeline shapes; every metric's count equals a separately written plain-MongoDB truth; every metric runs grouped by each of its fields |
+| `npm test` | MongoDB (pure parts run without) | structural form checks (`tests/verify.test.ts`), catalog integrity, form schema, matching by meaning (stub embedder), periods, pipeline shapes; every metric's count equals a separately written plain-MongoDB truth; every metric runs grouped by each of its fields |
 | `npm run test:answers` | MongoDB | every case's expected form answered with no model, checked against its plain-MongoDB expectation (verifies metrics, checks and answers alone) |
-| `npm run test:forms` | Ollama + MongoDB | understanding: the model's form for every case vs the expected form (tuned and held-out sets reported separately) |
+| `npm run test:forms` | Ollama + MongoDB | understanding (read + match + pick): the form for every case vs the expected form (tuned and held-out sets reported separately) |
 | `npm run test:golden` | Ollama + MongoDB | end to end: the whole bot's answer vs the expectation (tuned and held-out sets reported separately) |
 
-When `test:forms` shows a new kind of model mistake, copy the model's wrong form (the `raw` line) into a
-`tests/fixtures/forms-<date>.json` file and add a clean-up rule in `src/understand/normalize.ts` until
-`npm test` passes.
+When `test:forms` shows a new kind of mistake, look at the reading in the report first: a wrong reading is fixed in
+the read prompt (`src/understand/read.ts`), a right reading with wrong candidates in the metric's label, aliases or
+description, a wrong pick from right candidates in the pick prompt (`src/understand/understand.ts`).
 
-Cases live in `tests/cases/*.json` (QA sheets, dashboard cards, live-log mistakes, core questions). Each has the
+All cases live in one file, `tests/cases.json` (QA sheets, dashboard cards, live-log mistakes, core questions; `group` says which). Each has the
 question, a plain-MongoDB expectation and the expected form; see `tests/cases.ts`.
 
 ## Business rules
@@ -187,7 +197,7 @@ business rules some screens use are ordinary computed filters (`src/metrics/rule
 src/
   main.ts  ask.ts  answer.ts  records.ts  refs.ts  repl.ts  config.ts  db.ts  llm.ts
   metrics/     types, rules, dimensions, catalog, domains, tasks, reports, build (pure), run
-  understand/  form (schema), hints, shortlist, understand (prompt + model call), check, periods
+  understand/  read (step 1), match (step 2), understand (step 3: pick), verify (step 4), form, check, hints, periods
   rag/         document-search index (build, sync, search)
   server/      HTTP + SSE server, sessions (follow-ups keep the last form), chat logs
 public/        the chat page (plain JS, no build)

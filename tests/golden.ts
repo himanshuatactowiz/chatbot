@@ -15,11 +15,11 @@ import { closeDb, connectDb } from '../src/db.js';
 import { loadIndex } from '../src/rag/store.js';
 import { Refs } from '../src/refs.js';
 import { compactForm } from '../src/understand/form.js';
-import { CaseEvaluator, loadCaseFiles, SPLITS, type Split } from './cases.js';
+import { CaseEvaluator, loadCases, SPLITS, type Split } from './cases.js';
 
 process.env['NO_QUERY_LOG'] = '1';
 const filter = process.argv.slice(2).map((a) => a.toLowerCase());
-const cases = loadCaseFiles().filter((c) => c.expect && c.status !== 'awaiting-expectation' && (!filter.length || filter.some((f) => `${c.id} ${c.q}`.toLowerCase().includes(f))));
+const cases = loadCases().filter((c) => c.expect && c.status !== 'awaiting-expectation' && (!filter.length || filter.some((f) => `${c.id} ${c.q}`.toLowerCase().includes(f))));
 
 const db = await connectDb();
 const refs = new Refs(db);

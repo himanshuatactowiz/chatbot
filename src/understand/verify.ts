@@ -1,280 +1,146 @@
 /**
- * Quote-based verification of the form the model filled, before it is checked against MongoDB.
+ * Step 4 of understanding, in code: turn the model's choice into the form, and check it by structure, not by words.
  *
- * One generic rule replaces the old word-list clean-up: every value in the form must quote words from the question
- * (or the previous question, for follow-ups) as evidence. Any value whose quote is not in the question (allowing
- * typos via similarity >= 0.85) is removed. If hints recognised a code, website, person, date or enum value that the
- * form ignores, a FormProblem is returned so ask.ts can run one repair call.
+ *  - Every item of the reading (a condition or a name) is used exactly once: by the metric, or by one filter whose
+ *    field is one of that item's candidates. A filter with no item, or with an item already used, is dropped; an
+ *    item nothing uses is a problem the model gets once to fix.
+ *  - list or count, grouping, ranking, the measure and the period come from the reading, not from the model's choice.
+ *  - A follow-up that changes the previous question starts from the previous form; one that lists it reuses it.
  */
 import { dimsOf, getMetric } from '../metrics/catalog.js';
-import { DATE_FIELDS, DIMENSIONS, ROLES } from '../metrics/dimensions.js';
-import { similarity, siteKey } from '../refs.js';
-import type { Form } from './form.js';
-import type { Hints } from './hints.js';
-import { datesIn, resolvePeriod } from './periods.js';
+import { DATE_FIELDS } from '../metrics/dimensions.js';
+import type { Dimension } from '../metrics/types.js';
+import { emptyForm, type Form } from './form.js';
+import type { Item, Matched } from './match.js';
+import { rangePeriod, resolvePeriod } from './periods.js';
+import type { Reading } from './read.js';
+import type { Choice } from './understand.js';
 
 type Filter = Form['filters'][number];
 
-const compact = (s: string): string => s.toLowerCase().replace(/[^a-z0-9&]/g, '');
-const wordsOf = (s: string): string[] => s.toLowerCase().split(/[^a-z0-9&-]+/).filter(Boolean);
-
-/**
- * True when `quote` appears in `question` (or `previousQuestion` for follow-ups), ignoring case, whitespace and
- * punctuation, with similarity >= 0.85 over a sliding window (or word-by-word for non-contiguous quotes like
- * "tasks completed" from "tasks are completed") so typos and omitted filler words still count.
- */
-export function quoteIn(quote: string, question: string, previousQuestion?: string): boolean {
-  const needle = compact(quote);
-  if (!needle) return false;
-  const qWords = wordsOf(quote).map(compact).filter(Boolean);
-  for (const text of previousQuestion ? [question, previousQuestion] : [question]) {
-    const hay = compact(text);
-    if (!hay) continue;
-    if (hay.includes(needle)) return true;
-    if (needle.length >= 2) {
-      const minW = Math.max(2, needle.length - 1);
-      const maxW = Math.min(hay.length, needle.length + 1);
-      for (let w = minW; w <= maxW; w++) {
-        for (let i = 0; i <= hay.length - w; i++) {
-          if (similarity(hay.slice(i, i + w), needle) >= 0.85) return true;
-        }
-      }
-    }
-    if (qWords.length >= 2) {
-      const tWords = wordsOf(text).map(compact).filter(Boolean);
-      const allMatch = qWords.every((qw) => tWords.some((tw) => (qw.length <= 3 ? tw === qw : similarity(tw, qw) >= 0.85)));
-      if (allMatch) return true;
-    }
-  }
-  return false;
-}
-
-const SUBJECT_WORDS = /\b(domains?|tasks?|websites?|sites?|projects?|records?|everything|overall|whole|all)\b/i;
-const FOLLOW_UP_WORDS = /^\s*(and|what about|how about|also|now|then|same)\b|\b(them|those|these|of them|out of)\b/i;
-
-/** A question that leans on the previous one: it starts like a follow-up or names no subject of its own. */
-export const isFollowUp = (question: string): boolean => FOLLOW_UP_WORDS.test(question) || !SUBJECT_WORDS.test(question);
-
-const DEPARTMENT_WORDS = /\b(department|dept|team)\b/i;
-
-/**
- * "R&D" on a domain question means R&D work (filter rndWork = yes: an R&D task, in R&D, or moved to R&D), not
- * department R&D, in two cases:
- *  - department = R&D when the question never says department / dept / team ("terminated r&d domains");
- *  - status = in-R&D next to a metric that sets another status ("domains in rnd that are terminated"): a domain
- *    has one status, so "in R&D" there means its R&D work, not its status.
- */
-function rndAsWork(x: Filter, question: string, prevQ: string | undefined, otherStatusMetric: boolean): boolean {
-  if ((x.op ?? 'eq') !== 'eq') return false;
-  const v = compact(x.value);
-  if (x.field === 'department' && v === 'r&d') return !DEPARTMENT_WORDS.test(`${question} ${prevQ ?? ''}`);
-  if (x.field === 'status' && v === 'inr&d') return otherStatusMetric;
-  return false;
-}
-
-/** Words that name a role, not a person: "assigned to QA", "domains of the TL". Value -> the stored role. */
-const ROLE_WORDS: Record<string, string> = Object.fromEntries([
-  ...ROLES.flatMap((r) => [[compact(r), r], [`${compact(r)}s`, r]]),
-  ['qateam', 'QA'], ['qaperson', 'QA'], ['qapeople', 'QA'], ['qareviewer', 'QA'], ['qamember', 'QA'],
-  ['teamlead', 'TL'], ['teamleader', 'TL'], ['developers', 'Developer'], ['dev', 'Developer'], ['devs', 'Developer'],
-]);
-export const roleOf = (value: string): string | undefined => ROLE_WORDS[compact(value)];
-
 export interface Verified { form: Form; fixes: string[]; problem?: string }
 
-export function verifyForm(raw: Form, question: string, hints: Hints, previous?: Form, previousQuestion?: string): Verified {
-  const f: Form = structuredClone(raw);
-  const fixes: string[] = [];
-  let roleProblem: string | undefined;
-  const prevQ = previousQuestion;
+/** Does the metric select on status itself (qa_running, on_hold…)? Then a status filter is redundant. */
+const setsStatus = (metricId: string): boolean =>
+  Boolean(getMetric(metricId)?.stages.some((s) => '$match' in s && typeof s['$match'] === 'object' && s['$match'] !== null && 'status' in s['$match']));
 
-  const same = (k: 'metric' | 'period' | 'from' | 'to' | 'groupBy' | 'timeBucket' | 'dateField'): boolean => Boolean(previous && f[k] && previous[k] === f[k]);
-  const inPreviousFilter = (x: Filter): boolean => Boolean(previous?.filters.some((p) => p.field === x.field && (p.op ?? 'eq') === (x.op ?? 'eq') && compact(p.value) === compact(x.value)));
-  const inPreviousRecord = (r: Form['records'][number]): boolean => Boolean(previous?.records.some((p) => p.kind === r.kind && compact(p.key) === compact(r.key)));
+const isCandidate = (item: Item, kind: 'metric' | 'field', id: string): boolean =>
+  item.candidates.some((c) => (kind === 'metric' ? c.entry.kind === 'metric' : c.entry.kind !== 'metric') && c.entry.id === id);
 
-  // 1. Records: each record must quote the question (or come from the previous form).
-  if (f.records.length) {
-    const keptRecs: Form['records'] = [];
-    for (const r of f.records) {
-      if (inPreviousRecord(r) || quoteIn(r.quote, question, prevQ)) keptRecs.push(r);
-      else fixes.push(`dropped record ${r.kind}="${r.key}" (quote "${r.quote}" not in question)`);
-    }
-    f.records = keptRecs;
-  }
-
-  if (f.intent === 'metric') {
-    f.records = [];
-
-    // 2. Metric quote check (unless carried over unchanged from previous form).
-    if (f.metric && !same('metric') && !quoteIn(f.metricQuote, question, prevQ)) {
-      fixes.push(`dropped metric "${f.metric}" (quote "${f.metricQuote}" not in question)`);
-      f.metric = '';
-      f.metricQuote = '';
-    }
-
-    const metric = getMetric(f.metric);
-    const dims = metric ? dimsOf(metric) : {};
-    const countsDomains = metric?.collection === 'domains';
-
-    // 3. Filters: each filter must quote the question (or come from previous form).
-    const setsStatus = Boolean(metric?.stages.some((s) => '$match' in s && typeof s['$match'] === 'object' && s['$match'] !== null && 'status' in s['$match']));
-    const keptFilters: Filter[] = [];
-    for (const x of f.filters) {
-      if (!x.value.trim()) continue;
-      if (countsDomains && dims['rndWork'] && rndAsWork(x, question, prevQ, Boolean(setsStatus && metric?.id !== 'in_rnd'))) {
-        fixes.push(`filter ${x.field}="${x.value}" -> rndWork=yes (R&D here means R&D work)`);
-        keptFilters.push({ field: 'rndWork', value: 'yes', quote: x.quote, op: 'eq' });
-        continue;
-      }
-      const role = dims[x.field]?.kind === 'user' ? roleOf(x.value) : undefined;
-      if (role) {
-        // "assigned to QA": QA is a role, not a person's name.
-        if (!inPreviousFilter(x) && !quoteIn(x.quote, question, prevQ)) {
-          fixes.push(`dropped filter ${x.field}="${x.value}" (quote "${x.quote}" not in question)`);
-        } else if (role === 'QA' && countsDomains && dims['qaPersonAssigned']) {
-          fixes.push(`filter ${x.field}="${x.value}" -> qaPersonAssigned=yes (QA is a role, not a person)`);
-          keptFilters.push({ field: 'qaPersonAssigned', value: 'yes', quote: x.quote, op: 'eq' });
-        } else {
-          // Which role filter is meant ("who reports to the TL" is not "who is a TL") is the model's to fix.
-          roleProblem ??= `"${x.value}" is a role, not a person's name: do not put it in the ${x.field} filter.${dims['role'] ? ' Use the role filter if the question asks for people with that role, or leave it out.' : ' Leave it out.'}`;
-          keptFilters.push(x);
-        }
-        continue;
-      }
-      if (x.field === 'status' && setsStatus) {
-        fixes.push(`dropped redundant filter status="${x.value}" (${metric?.label ?? f.metric} already sets status)`);
-        continue;
-      }
-      if (inPreviousFilter(x)) { keptFilters.push(x); continue; }
-      if (!quoteIn(x.quote, question, prevQ)) {
-        fixes.push(`dropped filter ${x.field}="${x.value}" (quote "${x.quote}" not in question)`);
-        continue;
-      }
-      const dim = dims[x.field];
-      // For person / task filters, keep only the words that appear in the quote so partial names ("Ajay") ask instead of guessing.
-      if (dim && (dim.kind === 'user' || dim.kind === 'task')) {
-        const qWords = new Set(wordsOf(x.quote));
-        const words = x.value.trim().split(/\s+/).filter((w) => qWords.has(w.toLowerCase().replace(/[^a-z0-9&-]/g, '')));
-        const value = words.join(' ') || x.quote.trim();
-        if (value !== x.value.trim()) fixes.push(`filter ${x.field} "${x.value}" -> "${value}" (from quote)`);
-        keptFilters.push({ ...x, value });
-        continue;
-      }
-      keptFilters.push(x);
-    }
-    // 3b. A follow-up keeps the previous computed filters ("how many are terminated" after an R&D domains question).
-    if (countsDomains && previous && isFollowUp(question)) {
-      for (const p of previous.filters) {
-        if (dims[p.field]?.compute && !keptFilters.some((x) => x.field === p.field)) {
-          fixes.push(`kept filter ${p.field}="${p.value}" from the previous question`);
-          keptFilters.push(p);
-        }
-      }
-    }
-    const seen = new Set<string>();
-    f.filters = keptFilters.filter((x) => {
-      const k = `${x.field}=${compact(x.value)}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    });
-
-    // 4. Period: must quote the question (or come from previous form); drive resolution from quote if needed.
-    const carriedPeriod = same('period') && same('from') && same('to');
-    if ((f.period || f.from || f.to) && !carriedPeriod) {
-      if (!quoteIn(f.periodQuote, question, prevQ)) {
-        fixes.push(`dropped period "${f.period || `${f.from}..${f.to}`}" (quote "${f.periodQuote}" not in question)`);
-        f.period = ''; f.from = ''; f.to = ''; f.periodQuote = '';
-      } else {
-        const qDates = datesIn(f.periodQuote);
-        if (f.from || f.to) {
-          f.period = '';
-        } else if (f.period && !resolvePeriod(f.period)) {
-          if (qDates.length >= 2) { const sorted = [...qDates].sort(); f.from = sorted[0]!; f.to = sorted[sorted.length - 1]!; f.period = ''; }
-          else if (qDates.length === 1) { f.period = qDates[0]!; }
-          else if (resolvePeriod(f.periodQuote)) { f.period = f.periodQuote.trim(); }
-          else { fixes.push(`dropped invalid period "${f.period}"`); f.period = ''; }
-        }
-      }
-    }
-    const hasPeriod = Boolean(f.period || f.from || f.to);
-    if (!hasPeriod) {
-      if (f.dateField) fixes.push(`dropped dateField "${f.dateField}" (no period)`);
-      f.dateField = '';
-    } else if (metric && f.dateField && (f.dateField === metric.defaultDate || !DATE_FIELDS[metric.collection][f.dateField])) {
-      f.dateField = '';
-    }
-
-    // 5. Group-by / timeBucket / aggregates / having: must quote the question (or come from previous form).
-    if ((f.groupBy || f.timeBucket) && !(same('groupBy') && same('timeBucket')) && !quoteIn(f.groupByQuote, question, prevQ)) {
-      if (f.groupBy) fixes.push(`dropped groupBy "${f.groupBy}" (quote "${f.groupByQuote}" not in question)`);
-      if (f.timeBucket) fixes.push(`dropped timeBucket "${f.timeBucket}" (quote "${f.groupByQuote}" not in question)`);
-      f.groupBy = ''; f.groupByExtra = []; f.timeBucket = ''; f.groupByQuote = ''; f.limit = 0;
-    }
-    if (f.aggregates.length) {
-      f.aggregates = f.aggregates.filter((a) => {
-        if (quoteIn(a.quote, question, prevQ)) return true;
-        fixes.push(`dropped aggregate ${a.fn}(${a.field}) (quote "${a.quote}" not in question)`);
-        return false;
-      });
-    }
-    if (f.having.length) {
-      f.having = f.having.filter((h) => {
-        if (quoteIn(h.quote, question, prevQ)) return true;
-        fixes.push(`dropped having ${h.metric} ${h.op} ${h.value} (quote "${h.quote}" not in question)`);
-        return false;
-      });
-    }
-  }
-
-  // 6. Recognised items in hints must be used somewhere in the form.
-  const problem = roleProblem ?? checkHintsUsed(f, hints);
-  return problem ? { form: f, fixes, problem } : { form: f, fixes };
+/** "list them" / "which are those": the previous form, listed. */
+export function listPrevious(previous: Form): Form {
+  return { ...structuredClone(previous), show: 'list', groupBy: '', groupByExtra: [], timeBucket: '', aggregates: [], having: [], includeZero: false, sortBy: '', limit: 0 };
 }
 
-function checkHintsUsed(f: Form, hints: Hints): string | undefined {
-  if (f.intent === 'clarify') return undefined;
+const RECORD_KIND = { person: 'user', project: 'task', website: 'domain', poc: 'poc', annotation: 'annotation' } as const;
 
-  for (const code of hints.codes) {
-    const used = f.records.some((r) => r.kind === 'task' && compact(r.key) === compact(code))
-      || f.filters.some((x) => x.field === 'project' && compact(x.value) === compact(code));
-    if (!used) return `The question names ${code}, but your form doesn't use it. Add it as a filter or record.`;
+/** A details question: the records the reading names. */
+export function recordsForm(reading: Reading): Form {
+  return { ...emptyForm('record'), records: reading.names.map((n) => ({ kind: RECORD_KIND[n.kind], key: n.text.trim() })) };
+}
+
+/** The first breakdown candidate the metric has. */
+function pickDim(cands: Matched['breakdown'][number], dims: Record<string, Dimension>): string {
+  return cands.find((c) => dims[c.entry.id])?.entry.id ?? '';
+}
+
+export function buildForm(choice: Choice, reading: Reading, matched: Matched, previous?: Form): Verified {
+  const fixes: string[] = [];
+  if (choice.intent === 'clarify') {
+    return { form: { ...emptyForm('clarify'), clarification: choice.clarification, options: choice.options.slice(0, 4) }, fixes };
+  }
+  if (choice.intent === 'unsupported') return { form: emptyForm('unsupported'), fixes };
+
+  const changing = reading.followUp === 'change_previous' && previous?.intent === 'metric';
+  const f: Form = changing ? structuredClone(previous) : emptyForm('metric');
+  f.intent = 'metric';
+  if (choice.metric) f.metric = choice.metric;
+  const metric = getMetric(f.metric);
+  if (!metric) return { form: f, fixes, problem: 'no metric was chosen: choose one from METRICS.' };
+  const dims = dimsOf(metric);
+
+  const items = new Map(matched.items.map((i) => [i.n, i]));
+  const used = new Set<number>();
+  for (const n of choice.metricItems) {
+    const item = items.get(n);
+    if (!item) continue;
+    if (isCandidate(item, 'metric', metric.id)) used.add(n);
+    else fixes.push(`metric ${metric.id} does not stand for item ${n} "${item.text}"`);
   }
 
-  for (const site of hints.sites) {
-    const key = siteKey(site);
-    const used = f.records.some((r) => r.kind === 'domain' && siteKey(r.key) === key)
-      || f.filters.some((x) => siteKey(x.value) === key);
-    if (!used) return `The question names ${site}, but your form doesn't use it. Add it as a filter or record.`;
+  // Filters: each must stand for one unused item, with a field that is one of the item's candidates.
+  const fresh: Filter[] = [];
+  for (const x of choice.filters) {
+    const item = items.get(x.item);
+    if (!item) { fixes.push(`dropped filter ${x.field}="${x.value}" (no item ${x.item})`); continue; }
+    if (used.has(x.item)) { fixes.push(`dropped filter ${x.field}="${x.value}" (item ${x.item} "${item.text}" is already used)`); continue; }
+    if (!isCandidate(item, 'field', x.field)) { fixes.push(`dropped filter ${x.field}="${x.value}" (not a candidate of item ${x.item} "${item.text}")`); continue; }
+    used.add(x.item);
+    if (x.field === 'status' && setsStatus(metric.id)) { fixes.push(`dropped redundant filter status="${x.value}" (${metric.label} already sets status)`); continue; }
+    let value = x.value.trim();
+    const fixed = item.candidates.filter((c) => c.entry.kind === 'value' && c.entry.id === x.field).map((c) => c.entry.value as string);
+    if (!value || (fixed.length === 1 && dims[x.field]?.kind === 'bool')) value = fixed[0] ?? value;
+    if (item.source === 'name' && item.nameKind === 'person') value = value || item.text.replace(/\s*\(.*\)$/, '');
+    const op = item.negated && (x.op ?? 'eq') === 'eq' ? 'ne' : x.op ?? 'eq';
+    fresh.push({ field: x.field, value, op });
+  }
+  const replaced = new Set(fresh.map((x) => x.field));
+  const carried = changing ? f.filters.filter((x) => !replaced.has(x.field) && dims[x.field]) : [];
+  for (const x of changing ? f.filters : []) if (!carried.includes(x)) fixes.push(`previous filter ${x.field}="${x.value}" replaced or not on ${metric.id}`);
+  const seen = new Set<string>();
+  f.filters = [...carried, ...fresh].filter((x) => {
+    const k = `${x.field}|${x.op}|${x.value.toLowerCase()}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+
+  // Items nothing used.
+  let problem: string | undefined;
+  for (const item of matched.items) {
+    if (used.has(item.n)) continue;
+    if (isCandidate(item, 'metric', metric.id)) { used.add(item.n); continue; }
+    if (item.source === 'name' && !item.candidates.length) { fixes.push(`${item.nameKind ?? 'name'} "${item.text}" is not used by ${metric.id}`); continue; }
+    problem ??= `item ${item.n} "${item.text}" is not used: cover it with the metric (metricItems) or one filter from its candidates.`;
   }
 
-  if (f.intent === 'unsupported') return undefined;
+  // What the reading says directly.
+  f.show = reading.action === 'list' ? 'list' : 'count';
+  const groups = matched.breakdown.map((c) => pickDim(c, dims));
+  reading.breakdownBy.forEach((b, i) => { if (!groups[i]) fixes.push(`dropped breakdown "${b}" (${metric.label} has no such field)`); });
+  const groupIds = [...new Set(groups.filter(Boolean))];
+  if (groupIds.length || !changing) { f.groupBy = groupIds[0] ?? ''; f.groupByExtra = groupIds.slice(1); }
+  else if (f.groupBy && !dims[f.groupBy]) { fixes.push(`previous groupBy ${f.groupBy} is not on ${metric.id}`); f.groupBy = ''; f.groupByExtra = []; }
+  if (reading.time.bucket || !changing) f.timeBucket = reading.time.bucket;
+  if (f.groupBy || f.timeBucket) f.show = 'count';
 
-  if (hints.people.length) {
-    const userFields = new Set(Object.values(DIMENSIONS).flatMap((g) => Object.entries(g).filter(([, d]) => d.kind === 'user').map(([k]) => k)));
-    const usedWords = new Set([
-      ...f.filters.filter((x) => userFields.has(x.field)).flatMap((x) => wordsOf(x.value)),
-      ...f.records.filter((r) => r.kind === 'user').flatMap((r) => wordsOf(r.key)),
-    ]);
-    const anyUsed = hints.people.some((name) => wordsOf(name).some((w) => usedWords.has(w)));
-    if (!anyUsed) return `The question names ${hints.people[0]}, but your form doesn't use it. Add it as a filter or record.`;
+  const { order, top } = reading.ranking;
+  if (order || top || !changing) {
+    f.sortBy = order === 'least' ? 'count_asc' : order === 'latest' ? 'date_desc' : order === 'oldest' ? 'date_asc' : '';
+    f.includeZero = order === 'least' && dims[f.groupBy]?.kind === 'user';
+    f.limit = top;
   }
 
-  if (f.intent === 'metric') {
-    if (hints.dates.length && !f.period && !f.from && !f.to) {
-      return `The question names ${hints.dates.join(', ')}, but your form has no period. Set period or from/to.`;
+  f.aggregates = [];
+  if (reading.measure.fn) {
+    const field = pickDim(matched.measure, dims);
+    if (field) f.aggregates = [{ fn: reading.measure.fn, field, as: '' }];
+    else fixes.push(`dropped ${reading.measure.fn} of "${reading.measure.of}" (${metric.label} has no such number)`);
+  }
+  f.having = reading.perGroup.op && f.groupBy ? [{ metric: 'count', op: reading.perGroup.op, value: reading.perGroup.value }] : [];
+
+  // Period.
+  const t = reading.time;
+  if (t.period || t.from || t.to || !changing) {
+    f.period = ''; f.from = ''; f.to = ''; f.dateField = '';
+    if (t.from || t.to) {
+      if (rangePeriod(t.from, t.to)) { f.from = t.from; f.to = t.to; } else fixes.push(`dropped invalid range ${t.from}..${t.to}`);
+    } else if (t.period) {
+      if (resolvePeriod(t.period)) f.period = t.period; else fixes.push(`dropped invalid period "${t.period}"`);
     }
-    const usedText = [
-      f.metricQuote, f.groupBy, f.groupByQuote,
-      ...f.filters.flatMap((x) => [x.field, x.value, x.quote]),
-    ].join(' ');
-    for (const e of hints.enums) {
-      const used = f.filters.some((x) => x.field === e.field && compact(x.value) === compact(e.value))
-        || f.groupBy === e.field
-        || quoteIn(e.matched, usedText);
-      if (!used) return `The question names "${e.matched}" (${e.field}=${e.value}), but your form doesn't use it. Add it as a filter or reflect it in the metric/groupBy.`;
-    }
   }
+  if ((f.period || f.from || f.to || f.timeBucket) && t.which && DATE_FIELDS[metric.collection][t.which] && t.which !== metric.defaultDate) f.dateField = t.which;
+  if (!f.period && !f.from && !f.to && !f.timeBucket) f.dateField = '';
 
-  return undefined;
+  return problem ? { form: f, fixes, problem } : { form: f, fixes };
 }
