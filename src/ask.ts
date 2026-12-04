@@ -1,7 +1,8 @@
 /**
  * The whole question -> answer flow, as one plain function:
  *
- *   hints (no model) -> understand (model fills the form) -> check (code) -> run (MongoDB) -> answer (templates)
+ *   understandQuestion: hints (no model) -> understand (model fills the form) -> verify + check (code), one repair
+ *   then:               run (MongoDB) -> answer (templates)
  *
  * The form goes back to the model once if it was filled wrongly. Ambiguous questions get a clarifying question;
  * questions no metric answers get "I can't answer that yet" (and are logged to data/unanswered.jsonl).
@@ -11,6 +12,7 @@ import { resolve } from 'node:path';
 import type { Db, Document } from 'mongodb';
 import { clarifyAnswer, messageAnswer, metricAnswer, recordAnswer, type Answer, type PageCount } from './answer.js';
 import { loadConfig } from './config.js';
+import type { CallTiming } from './llm.js';
 import { METRICS, PAGES, WHOLE_SYSTEM } from './metrics/catalog.js';
 import { runMetric, type MetricResult } from './metrics/run.js';
 import { searchDocs } from './rag/search.js';
@@ -66,7 +68,7 @@ function logUnanswered(question: string, form: Form | undefined): void {
 }
 
 /** Records the form names, else those recognised in the question. */
-function recordRefs(form: Form, hints: Hints | undefined): RecordRef[] {
+export function recordRefs(form: Form, hints: Hints | undefined): RecordRef[] {
   if (form.records.length) return form.records;
   return [
     ...(hints?.codes ?? []).map((key) => ({ kind: 'task' as const, key })),
@@ -91,21 +93,17 @@ async function perPageCounts(ctx: Context, q: MetricQuery, r: MetricResult): Pro
 }
 
 /**
- * Answers a filled form: everything after the model. Tests call this directly with a known form, so the metrics,
- * checks and answers are verified without a model.
+ * Answers a form whose metric query is already checked (understandQuestion did that): runs MongoDB and renders.
  */
-export async function answerForm(ctx: Context, form: Form, question: string, opts: { groundText?: string; hints?: Hints; onToken?: (t: string) => void; signal?: AbortSignal } = {}): Promise<FormRun> {
+async function answerChecked(ctx: Context, form: Form, query: MetricQuery | undefined, question: string, opts: { hints?: Hints | undefined; onToken?: (t: string) => void; signal?: AbortSignal | undefined }): Promise<FormRun> {
   switch (form.intent) {
     case 'metric': {
-      const q = await checkForm(form, ctx.refs, opts.groundText ?? question);
+      const q = query as MetricQuery;
       const { result, pipelines } = await runMetric(ctx.db, ctx.refs, q);
       return { answer: metricAnswer(q, result, await ctx.refs.excludedCount(), await perPageCounts(ctx, q, result)), pipelines };
     }
-    case 'record': {
-      const refs = recordRefs(form, opts.hints);
-      if (!refs.length) throw new FormProblem('intent is "record" but no project code, website or person was given in records.');
-      return { answer: recordAnswer(await recordCards(ctx.db, ctx.refs, refs)), pipelines: [] };
-    }
+    case 'record':
+      return { answer: recordAnswer(await recordCards(ctx.db, ctx.refs, recordRefs(form, opts.hints))), pipelines: [] };
     case 'search': {
       const docs = ctx.docs();
       if (!docs.length) return { answer: messageAnswer('search', "The project records aren't indexed, so I can't search them yet."), pipelines: [] };
@@ -120,6 +118,22 @@ export async function answerForm(ctx: Context, form: Form, question: string, opt
   }
 }
 
+/** The checks after verify that can send the form back to the model: the metric query, or the records named. */
+async function checkFilled(ctx: Context, form: Form, groundText: string, hints: Hints | undefined): Promise<MetricQuery | undefined> {
+  if (form.intent === 'metric') return checkForm(form, ctx.refs, groundText);
+  if (form.intent === 'record' && !recordRefs(form, hints).length) throw new FormProblem('intent is "record" but no project code, website or person was given in records.');
+  return undefined;
+}
+
+/**
+ * Answers a filled form: everything after the model. Tests call this directly with a known form, so the metrics,
+ * checks and answers are verified without a model.
+ */
+export async function answerForm(ctx: Context, form: Form, question: string, opts: { groundText?: string; hints?: Hints; onToken?: (t: string) => void; signal?: AbortSignal } = {}): Promise<FormRun> {
+  const query = await checkFilled(ctx, form, opts.groundText ?? question, opts.hints);
+  return answerChecked(ctx, form, query, question, opts);
+}
+
 /** A question the user must answer (ambiguous person) or a name / value that doesn't exist, as an answer. */
 export function userErrorAnswer(e: unknown): Answer | undefined {
   if (e instanceof ClarifyError) return clarifyAnswer(e.question, e.options);
@@ -131,17 +145,45 @@ export function userErrorAnswer(e: unknown): Answer | undefined {
 const groundOf = (question: string, prev: Previous | undefined): string =>
   [question, prev?.question ?? '', ...(prev?.form.filters.map((f) => f.value) ?? [])].join(' ');
 
-export async function ask(ctx: Context, question: string, opts: AskOptions = {}): Promise<AskResult> {
-  const started = Date.now();
+export interface Understood {
+  /** The last form the model filled (after the clean-ups in verify.ts). */
+  form: Form;
+  /** The checked metric query, when the form is a metric question that passed the checks. */
+  query?: MetricQuery | undefined;
+  hints: Hints;
+  /**
+   * ok: the form passed the checks and will be answered (it may itself be a clarify / unsupported form);
+   * clarify: the question names an ambiguous person or an unknown value (answer asks the user);
+   * refused: the form still failed the checks after the repair (answer says "I couldn't match…").
+   */
+  outcome: 'ok' | 'clarify' | 'refused';
+  /** The reply for clarify / refused. */
+  answer?: Answer;
+  attempts: number;
+  problems: string[];
+  fixes: string[];
+  calls: CallTiming[];
+}
+
+export interface UnderstandOptions { previous?: Previous | undefined; signal?: AbortSignal | undefined; onStatus?: ((text: string) => void) | undefined }
+
+/**
+ * Question -> checked form: hints, the model, the clean-ups and checks, and one repair. Used by ask() and by
+ * tests/forms.ts, so the runner measures exactly what production does.
+ */
+export async function understandQuestion(ctx: Context, question: string, opts: UnderstandOptions = {}): Promise<Understood> {
   const cfg = loadConfig();
   const hints = await findHints(question, ctx.refs);
   const groundText = groundOf(question, opts.previous);
   const problems: string[] = [];
-  opts.onStatus?.('understanding the question…');
   const fixes: string[] = [];
-  let form = await understand(cfg, { question, hints, previous: opts.previous }, opts.signal);
+  const calls: CallTiming[] = [];
+  const onCall = (t: CallTiming): void => { calls.push(t); };
+  opts.onStatus?.('understanding the question…');
+  let form = await understand(cfg, { question, hints, previous: opts.previous }, opts.signal, onCall);
   let attempts = 1;
-  const done = (answer: Answer, pipelines: Document[][] = []): AskResult => ({ answer, form, attempts, problems, fixes, pipelines, seconds: (Date.now() - started) / 1000 });
+  const result = (outcome: Understood['outcome'], extra: { query?: MetricQuery | undefined; answer?: Answer } = {}): Understood =>
+    ({ form, hints, outcome, attempts, problems, fixes, calls, ...extra });
 
   for (;;) {
     try {
@@ -149,25 +191,40 @@ export async function ask(ctx: Context, question: string, opts: AskOptions = {})
       fixes.push(...v.fixes);
       form = v.form;
       if (v.problem) throw new FormProblem(v.problem);
-      opts.onStatus?.(form.intent === 'search' ? 'searching the project records…' : 'counting…');
-      const r = await answerForm(ctx, form, question, { groundText, hints, ...(opts.onToken ? { onToken: opts.onToken } : {}), ...(opts.signal ? { signal: opts.signal } : {}) });
-      return done(r.answer, r.pipelines);
+      return result('ok', { query: await checkFilled(ctx, form, groundText, hints) });
     } catch (e) {
       const fixable = e instanceof FormProblem || (e instanceof UnknownValueError && form.intent === 'metric');
       if (fixable) problems.push((e as Error).message);
       if (fixable && attempts < 2) {
         opts.onStatus?.('checking the question again…');
-        form = await understand(cfg, { question, hints, previous: opts.previous, repair: { form, problem: (e as Error).message } }, opts.signal);
+        form = await understand(cfg, { question, hints, previous: opts.previous, repair: { form, problem: (e as Error).message } }, opts.signal, onCall);
         attempts++;
         continue;
       }
       const userError = userErrorAnswer(e);
-      if (userError) return done(userError);
+      if (userError) return result('clarify', { answer: userError });
       if (e instanceof FormProblem) {
         logUnanswered(question, form);
-        return done(messageAnswer('unsupported', `I couldn't match that question to something I can count reliably, so I won't guess. ${CAN_DO}`));
+        return result('refused', { answer: messageAnswer('unsupported', `I couldn't match that question to something I can count reliably, so I won't guess. ${CAN_DO}`) });
       }
       throw e;
     }
+  }
+}
+
+export async function ask(ctx: Context, question: string, opts: AskOptions = {}): Promise<AskResult> {
+  const started = Date.now();
+  const u = await understandQuestion(ctx, question, opts);
+  const done = (answer: Answer, pipelines: Document[][] = []): AskResult =>
+    ({ answer, form: u.form, attempts: u.attempts, problems: u.problems, fixes: u.fixes, pipelines, seconds: (Date.now() - started) / 1000 });
+  if (u.answer) return done(u.answer);
+  opts.onStatus?.(u.form.intent === 'search' ? 'searching the project records…' : 'counting…');
+  try {
+    const r = await answerChecked(ctx, u.form, u.query, question, { hints: u.hints, ...(opts.onToken ? { onToken: opts.onToken } : {}), signal: opts.signal });
+    return done(r.answer, r.pipelines);
+  } catch (e) {
+    const userError = userErrorAnswer(e);
+    if (userError) return done(userError);
+    throw e;
   }
 }

@@ -591,7 +591,7 @@
       "q": "how many R&D domains has Ajay Chauhan completed?",
       "owner": "bot",
       "status": "active",
-      "note": "TMS dashboard: Developer Summary rdCompleted: submitted and R&D task or moved to R&D",
+      "note": "TMS dashboard: Developer Summary rdCompleted: submitted and R&D task or moved to R&D. Expected form: total on the R&D Submitted page + developer. developer_summary + developer is also accepted (alsoAccept): its answer shows the same number as the rdCompleted measure, though its result is not identical.",
       "expect": {
         "count": {
           "collection": "domains",
@@ -634,14 +634,27 @@
       },
       "form": {
         "intent": "metric",
-        "metric": "developer_summary",
+        "metric": "total",
+        "page": "rnd_submitted",
         "filters": [
           {
             "field": "developer",
             "value": "Ajay Chauhan"
           }
         ]
-      }
+      },
+      "alsoAccept": [
+        {
+          "intent": "metric",
+          "metric": "developer_summary",
+          "filters": [
+            {
+              "field": "developer",
+              "value": "Ajay Chauhan"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "tms-22",

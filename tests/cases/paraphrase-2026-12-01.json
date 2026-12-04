@@ -1,4 +1,5 @@
 {
+  "split": "paraphrase",
   "source": "Frozen held-out paraphrase set (60 cases: new wording, Hinglish, typos, indirect phrasing) written before changing any code",
   "cases": [
     {

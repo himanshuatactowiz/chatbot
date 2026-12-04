@@ -6,7 +6,15 @@ import type { Config } from './config.js';
 
 export interface Message { role: 'system' | 'user' | 'assistant'; content: string }
 
-interface ChatChunk { message?: { content?: string }; done?: boolean; done_reason?: string; error?: string }
+interface ChatChunk {
+  message?: { content?: string }; done?: boolean; done_reason?: string; error?: string;
+  prompt_eval_count?: number; prompt_eval_duration?: number; eval_count?: number; eval_duration?: number; load_duration?: number;
+}
+
+/** Ollama's own timing of one model call (durations in ms), so latency is measured, not estimated. */
+export interface CallTiming { stage: string; promptTokens: number; promptMs: number; outTokens: number; outMs: number; loadMs: number; wallMs: number }
+
+const ms = (ns: number | undefined): number => Math.round((ns ?? 0) / 1e6);
 
 function body(cfg: Config, messages: Message[], extra: { format?: unknown; stream: boolean; numPredict: number }): string {
   return JSON.stringify({
@@ -26,11 +34,19 @@ async function post(cfg: Config, path: string, payload: string, signal?: AbortSi
   return res;
 }
 
+/** Receives the timing of each model call (optional; tests/forms.ts records them). */
+export type OnCall = (t: CallTiming) => void;
+
 /** One reply constrained to a JSON schema (Ollama structured output). Returns the parsed object. */
-export async function chatJson(cfg: Config, messages: Message[], schema: unknown, signal?: AbortSignal): Promise<unknown> {
+export async function chatJson(cfg: Config, messages: Message[], schema: unknown, signal?: AbortSignal, onCall?: OnCall, stage = 'form'): Promise<unknown> {
+  const started = Date.now();
   const res = await post(cfg, '/api/chat', body(cfg, messages, { format: schema, stream: false, numPredict: cfg.formMaxTokens }), signal);
   const out = (await res.json()) as ChatChunk;
   if (out.error) throw new Error(`Ollama: ${out.error}`);
+  onCall?.({
+    stage, promptTokens: out.prompt_eval_count ?? 0, promptMs: ms(out.prompt_eval_duration), outTokens: out.eval_count ?? 0,
+    outMs: ms(out.eval_duration), loadMs: ms(out.load_duration), wallMs: Date.now() - started,
+  });
   const text = out.message?.content ?? '';
   try {
     return JSON.parse(text);
@@ -89,6 +105,15 @@ export async function checkOllama(cfg: Config): Promise<string[]> {
   } catch {
     return [`Cannot reach Ollama at ${cfg.baseUrl}. Is it running (ollama serve)?`];
   }
+}
+
+/** The installed digest of the chat and embedding models (for report headers): which exact weights were measured. */
+export async function modelInfo(cfg: Config): Promise<{ chatDigest: string; embedDigest: string }> {
+  const res = await fetch(`${cfg.baseUrl}/api/tags`);
+  if (!res.ok) throw new Error(`Ollama at ${cfg.baseUrl} answered HTTP ${res.status}`);
+  const models = ((await res.json()) as { models?: { name: string; digest?: string }[] }).models ?? [];
+  const digest = (m: string): string => models.find((x) => x.name === m || x.name === `${m}:latest`)?.digest ?? 'not installed';
+  return { chatDigest: digest(cfg.chatModel), embedDigest: digest(cfg.embedModel) };
 }
 
 /** Loads both models into memory so the first question doesn't pay the cold start. */

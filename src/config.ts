@@ -1,6 +1,7 @@
 /**
  * Model settings: config/model.json, re-read on every question so edits apply without a restart.
- * Env vars OLLAMA_BASE_URL / CHAT_MODEL / EMBED_MODEL are lower-priority defaults (the file wins).
+ * The file is required: without it the model silently fell back to defaults, so test reports could not say which
+ * model they measured. Env vars OLLAMA_BASE_URL / CHAT_MODEL / EMBED_MODEL are lower-priority defaults (the file wins).
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -29,12 +30,13 @@ export type Config = z.infer<typeof ConfigSchema>;
 
 export const CONFIG_PATH = resolve(process.cwd(), 'config', 'model.json');
 
-export function loadConfig(): Config {
+export function loadConfig(path = CONFIG_PATH): Config {
+  if (!existsSync(path)) throw new Error(`Config file not found: ${resolve(path)}`);
   const env: Record<string, unknown> = {};
   if (process.env['OLLAMA_BASE_URL']) env['baseUrl'] = process.env['OLLAMA_BASE_URL'];
   if (process.env['CHAT_MODEL']) env['chatModel'] = process.env['CHAT_MODEL'];
   if (process.env['EMBED_MODEL']) env['embedModel'] = process.env['EMBED_MODEL'];
-  const file = existsSync(CONFIG_PATH) ? (JSON.parse(readFileSync(CONFIG_PATH, 'utf8')) as Record<string, unknown>) : {};
+  const file = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
   return ConfigSchema.parse({ ...env, ...file });
 }
 

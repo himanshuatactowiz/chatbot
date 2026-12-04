@@ -3,7 +3,11 @@
  * golden.ts runs them next to its inline cases. Expectations are plain MongoDB (never the bot's own glossary or
  * macros), evaluated live, so a case stays right as the data changes and a wrong bot definition fails the test.
  *
- * Case file: { "source": "...", "cases": [ { id, q, qaExpected?, botAnswered?, owner?, status, note?, expect? } ] }
+ * Case file: { "split"?, "source": "...", "cases": [ { id, q, qaExpected?, botAnswered?, owner?, status, note?, expect? } ] }
+ *   split "tuned" (default)   cases the prompt, catalog and examples may be tuned on
+ *   split "heldout"           frozen (hash in tests/frozen-cases.json): never tuned on, never used as an example
+ *   split "paraphrase"        the 2026-12-01 paraphrase set: written as held-out, then looked at while tuning, so
+ *                             reported as its own bucket and not trusted as held-out
  *   status "active"                 counts as PASS / FAIL
  *   status "awaiting-definition"    run and shown separately (the dashboard's definition is not known yet)
  *   status "awaiting-expectation"   imported from a QA sheet, nobody has written `expect` yet: not run
@@ -20,9 +24,11 @@
  * Inside filters / pipelines: {"$taskCode": "RD-655"} -> the task's _id, {"$userName": "A B"} -> the user's _id,
  * {"$now": true} -> now, {"$day": "2026-11-29"} -> that day 00:00 UTC, {"$monthStart": -1} -> first day of last month.
  *
+ * alsoAccept (optional): other forms a person accepted for the question (tests/forms.ts: same answer).
  * form (optional): the form the model should fill. tests/forms.ts compares the model's form with it; tests/answers.ts
  * answers it directly (no model) and checks `expect`, which verifies the metric catalog on its own.
  */
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ObjectId, type Db, type Document } from 'mongodb';
@@ -52,20 +58,39 @@ export interface FileCase {
   expect?: FileExpect;
   /** The form the model should fill for this question (tests/forms.ts); tests/answers.ts answers it without a model. */
   form?: Partial<Form>;
+  /**
+   * Other forms that also answer the question, decided by a person (tests/forms.ts scores a match as same answer).
+   * Only for forms whose result differs from `form` but whose answer shows the asked number (e.g. as one measure).
+   */
+  alsoAccept?: Partial<Form>[];
 }
 
-interface CaseFile { source?: string; cases: FileCase[] }
+export type Split = 'tuned' | 'heldout' | 'paraphrase';
+export const SPLITS: readonly Split[] = ['tuned', 'heldout', 'paraphrase'];
+
+interface CaseFile { split?: Split; source?: string; cases: FileCase[] }
 
 export interface Verdict { ok: boolean; detail: string }
 
 export const CASES_DIR = resolve(process.cwd(), 'tests', 'cases');
 
-export function loadCaseFiles(dir = CASES_DIR): (FileCase & { file: string })[] {
+/** SHA-256 of a case file with line endings normalised (a Windows checkout hashes the same as a Linux one). */
+export const caseFileHash = (path: string): string => createHash('sha256').update(readFileSync(path, 'utf8').replace(/\r\n/g, '\n')).digest('hex');
+
+/** The case-file names of a directory and their split, without the cases. */
+export function caseFileSplits(dir = CASES_DIR): { file: string; split: Split }[] {
+  return readdirSync(dir).filter((f) => f.endsWith('.json')).sort()
+    .map((file) => ({ file, split: (JSON.parse(readFileSync(resolve(dir, file), 'utf8')) as CaseFile).split ?? 'tuned' }));
+}
+
+export function loadCaseFiles(dir = CASES_DIR): (FileCase & { file: string; split: Split })[] {
   let files: string[];
   try { files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { return []; }
   return files.flatMap((file) => {
     const parsed = JSON.parse(readFileSync(resolve(dir, file), 'utf8')) as CaseFile;
-    return parsed.cases.map((c) => ({ ...c, file }));
+    const split = parsed.split ?? 'tuned';
+    if (!SPLITS.includes(split)) throw new Error(`${file}: unknown split "${String(split)}"`);
+    return parsed.cases.map((c) => ({ ...c, file, split }));
   });
 }
 

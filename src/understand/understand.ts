@@ -3,7 +3,7 @@
  * constrained to the form's JSON schema, and the metric is chosen from the catalog's ids.
  */
 import type { Config } from '../config.js';
-import { chatJson, type Message } from '../llm.js';
+import { chatJson, type Message, type OnCall } from '../llm.js';
 import { METRICS, PAGES } from '../metrics/catalog.js';
 import { DIMENSIONS } from '../metrics/dimensions.js';
 import type { Dimension } from '../metrics/types.js';
@@ -112,12 +112,12 @@ export function userPrompt(input: UnderstandInput): string {
   return lines.join('\n');
 }
 
-export async function understand(cfg: Config, input: UnderstandInput, signal?: AbortSignal): Promise<Form> {
+export async function understand(cfg: Config, input: UnderstandInput, signal?: AbortSignal, onCall?: OnCall): Promise<Form> {
   const messages: Message[] = [
     { role: 'system', content: systemPrompt(new Date().toISOString().slice(0, 10)) },
     { role: 'user', content: userPrompt(input) },
   ];
-  const raw = await chatJson(cfg, messages, formJsonSchema(), signal);
+  const raw = await chatJson(cfg, messages, formJsonSchema(), signal, onCall, input.repair ? 'repair' : 'form');
   const parsed = FormSchema.safeParse(raw);
   if (!parsed.success) throw new Error(`The model's form did not match the schema: ${parsed.error.message.slice(0, 300)}`);
   return parsed.data;

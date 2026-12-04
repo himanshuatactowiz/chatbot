@@ -15,7 +15,7 @@ import { closeDb, connectDb } from '../src/db.js';
 import { loadIndex } from '../src/rag/store.js';
 import { Refs } from '../src/refs.js';
 import { compactForm } from '../src/understand/form.js';
-import { CaseEvaluator, loadCaseFiles } from './cases.js';
+import { CaseEvaluator, loadCaseFiles, SPLITS, type Split } from './cases.js';
 
 process.env['NO_QUERY_LOG'] = '1';
 const filter = process.argv.slice(2).map((a) => a.toLowerCase());
@@ -31,12 +31,11 @@ const out = `logs/golden/${new Date().toISOString().replace(/[:.]/g, '-').slice(
 const say = (s: string): void => { console.log(s); appendFileSync(out, `${s}\n`, 'utf8'); };
 say(`model ${loadConfig().chatModel}, ${cases.length} cases`);
 
-const tuned = { pass: 0, total: 0 };
-const heldout = { pass: 0, total: 0 };
+const buckets = Object.fromEntries(SPLITS.map((s) => [s, { pass: 0, total: 0 }])) as Record<Split, { pass: number; total: number }>;
 let seconds = 0;
 const failed: string[] = [];
 for (const c of cases) {
-  const bucket = c.file === 'heldout.json' ? heldout : tuned;
+  const bucket = buckets[c.split];
   bucket.total++;
   let text: string;
   let form = '';
@@ -54,9 +53,9 @@ for (const c of cases) {
 }
 await closeDb();
 const pct = (n: number, d: number): string => `${Math.round((n / Math.max(d, 1)) * 100)}%`;
-const totalPass = tuned.pass + heldout.pass;
-if (tuned.total) say(`\n[tuned]   ${tuned.pass}/${tuned.total} passed (${pct(tuned.pass, tuned.total)})`);
-if (heldout.total) say(`[heldout] ${heldout.pass}/${heldout.total} passed (${pct(heldout.pass, heldout.total)})`);
+const totalPass = SPLITS.reduce((n, s) => n + buckets[s].pass, 0);
+say('');
+for (const s of SPLITS) if (buckets[s].total) say(`[${s}] ${buckets[s].pass}/${buckets[s].total} passed (${pct(buckets[s].pass, buckets[s].total)})`);
 say(`total: ${totalPass}/${cases.length} passed (${pct(totalPass, cases.length)}), ${(seconds / Math.max(cases.length, 1)).toFixed(1)}s per question${failed.length ? `\nfailed: ${failed.join(', ')}` : ''}`);
 say(`report: ${out}`);
 process.exit(failed.length ? 1 : 0);
