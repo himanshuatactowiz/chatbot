@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { buildPipeline } from '../src/metrics/build.js';
 import { DIM_IDS, dimsOf, getMetric, METRIC_IDS, METRICS } from '../src/metrics/catalog.js';
 import { DATE_FIELDS, DIMENSIONS } from '../src/metrics/dimensions.js';
-import { RND_WORK_STAGES, QA_REVIEWED_STAGES } from '../src/metrics/rules.js';
+import { RND_WORK_STAGES, QA_REVIEWED_STAGES } from '../src/metrics/dimensions.js';
 import type { ResolvedFilter } from '../src/understand/check.js';
 import type { MetricQuery } from '../src/understand/check.js';
 import { FormSchema } from '../src/understand/form.js';

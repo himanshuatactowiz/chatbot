@@ -202,3 +202,15 @@ export class Refs {
     return c.personById.get(k) ?? c.codeById.get(k) ?? c.siteById.get(k) ?? k;
   }
 }
+
+// ============ Project codes and websites written in the question =================================
+/**
+ * Identifiers written in the question that exist in the database: project codes and website addresses. They are not
+ * about what the user means, only which record they name, so a details question can still find its record when the
+ * reading left it out.
+ */
+export interface Hints { codes: string[]; sites: string[] }
+
+export async function findHints(question: string, refs: Refs): Promise<Hints> {
+  return { codes: await refs.codesIn(question), sites: refs.urlsIn(question) };
+}

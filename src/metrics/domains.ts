@@ -4,7 +4,7 @@
  * and the number of distinct tasks they belong to.
  */
 import type { Document } from 'mongodb';
-import { FEASIBLE_MATCH, NOT_FEASIBLE_MATCH, PARTIAL_FEASIBLE_MATCH } from './rules.js';
+import { FEASIBLE_MATCH, NOT_FEASIBLE_MATCH, PARTIAL_FEASIBLE_MATCH } from './dimensions.js';
 import type { Companion, Metric } from './types.js';
 
 const STATS = 'backend/controllers/taskController.js getTaskPageStats';

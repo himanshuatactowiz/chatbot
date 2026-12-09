@@ -6,7 +6,7 @@
 import { DATE_FIELDS, DIMENSIONS } from './dimensions.js';
 import { DISTINCT } from './distinct.js';
 import { DOMAIN_METRICS } from './domains.js';
-import { OPERATION_METRICS } from './operations.js';
+import { OPERATION_METRICS } from './reports.js';
 import { REPORT_METRICS } from './reports.js';
 import { TASK_METRICS, USER_METRICS } from './tasks.js';
 import type { DateField, Dimension, Metric } from './types.js';

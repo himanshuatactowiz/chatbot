@@ -9,11 +9,11 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { baseOf, getMetric, METRICS } from '../src/metrics/catalog.js';
 import { DISTINCT } from '../src/metrics/distinct.js';
-import { agree, formKey, optionQuestion } from '../src/understand/consensus.js';
+import { agree, formKey, optionQuestion } from '../src/understand/understand.js';
 import { describeForm, ExampleBank, examplesBlock, loadExamples, type Example } from '../src/understand/examples.js';
 import { emptyForm, FormSchema } from '../src/understand/form.js';
 import { baseFor, buildEntries, Lexical, tokens, type Candidate, type Entry, type Item, type Matched } from '../src/understand/match.js';
-import { emptyReading } from '../src/understand/read.js';
+import { emptyReading, tidyReading, type Reading } from '../src/understand/read.js';
 import { PickSchema, pickUserPrompt, type Choice } from '../src/understand/understand.js';
 import { buildForm, type Verified } from '../src/understand/verify.js';
 
@@ -62,11 +62,23 @@ describe('base metric', () => {
     assert.equal(baseFor(matched([])), undefined);
   });
   it('replaces a metric of the same rows when every condition became a filter', () => {
-    const lost = item(1, 'not won', [value('salesOutcome', 'Lost'), metric('no_sales_outcome')]);
-    const v = buildForm(choice('no_sales_outcome', { 1: 'salesOutcome=Lost' }), emptyReading({ summary: 's' }), matched([lost], { units: unitsFor('domains') }));
+    const lost = item(1, 'not won', [value('salesOutcome', 'Lost')]);
+    const v = buildForm(choice('submitted_delayed', { 1: 'salesOutcome=Lost' }), emptyReading({ summary: 's' }), matched([lost], { units: unitsFor('domains') }));
     assert.equal(v.form.metric, 'total');
     assert.deepEqual(v.form.filters, [{ field: 'salesOutcome', value: 'Lost', op: 'eq' }]);
     assert.ok(v.fixes.some((f) => f.includes('replaced by total')));
+  });
+  it('uses the base when the filter is on another field than the model\'s metric selects (qa1204-01 "sent to QA")', () => {
+    const sent = item(1, 'sent to QA', [value('qaReviewed', 'yes'), metric('submitted_for_qa')]);
+    const v = buildForm(choice('submitted_for_qa', { 1: 'qaReviewed=yes' }), emptyReading({ summary: 's' }), matched([sent], { units: unitsFor('domains') }));
+    assert.equal(v.form.metric, 'total');
+    assert.deepEqual(v.form.filters, [{ field: 'qaReviewed', value: 'yes', op: 'eq' }]);
+  });
+  it('keeps the model\'s metric when it is what a condition means and selects on that filter\'s field', () => {
+    // qa1202-11 "count of reopened task": the item took status=Reopened, the metric Reopened is the condition itself.
+    const reopened = item(1, 'status Reopened', [value('status', 'Reopened'), metric('reopened'), metric('ever_reopened')]);
+    const v = buildForm(choice('reopened', { 1: 'status=Reopened' }), emptyReading({ summary: 's' }), matched([reopened], { units: unitsFor('domains') }));
+    assert.equal(v.form.metric, 'reopened');
   });
   it('replaces it when the only condition was the period\'s date', () => {
     const r = emptyReading({ summary: 's', time: { period: 'last_month', from: '', to: '', which: 'completed', perEach: '' } });
@@ -93,6 +105,85 @@ describe('base metric', () => {
     const open = item(1, 'open', [metric('open')]);
     const v = buildForm(choice('tasks', { 1: 'metric:open' }), emptyReading({ summary: 's' }), matched([open], { units: unitsFor('tasks') }));
     assert.equal(v.form.metric, 'open');
+  });
+});
+
+describe('items that chose metrics', () => {
+  const r = emptyReading({ summary: 's' });
+  it('an item that chose a base metric takes its closest candidate when that is a metric with a rule', () => {
+    // live1203-02 "open tasks": the item "open" chose metric:tasks (no rule); its closest candidate is Open domains.
+    const open = item(1, 'open', [metric('open'), metric('open_escalations'), metric('tasks')]);
+    const v = buildForm(choice('tasks', { 1: 'metric:tasks' }), r, matched([open]));
+    assert.equal(v.form.metric, 'open');
+    assert.ok(v.fixes.some((f) => f.includes('no rule of its own')));
+  });
+  it('an item whose closest entry is the base metric it chose names the rows counted, not a rule (ho-46)', () => {
+    const cleared = item(1, 'cleared', [metric('qa_rounds'), value('qaOutcome', 'QA Pass')]);
+    const v = buildForm(choice('qa_rounds', { 1: 'metric:qa_rounds' }), r, matched([cleared]));
+    assert.equal(v.unclear, undefined);
+    assert.equal(v.form.metric, 'qa_rounds');
+    assert.deepEqual(v.form.filters, []);
+  });
+  it('...else the user is asked', () => {
+    const odd = item(1, 'odd', [value('platform', 'app'), metric('tasks')]);
+    assert.deepEqual(buildForm(choice('tasks', { 1: 'metric:tasks' }), r, matched([odd])).unclear?.map((i) => i.text), ['odd']);
+  });
+  it('two items with two metrics: the one that loses least becomes a filter of the other', () => {
+    // page1203-03 "domains in rnd that are terminated": In-R&D 0.918 vs R&D work: yes 0.815; Terminated has no filter.
+    const rnd: Item = { n: 1, source: 'condition', text: 'in R&D', negated: false, candidates: [c(metric('in_rnd'), 0.918), c(value('rndWork', 'yes'), 0.815)] };
+    const term: Item = { n: 2, source: 'condition', text: 'terminated', negated: false, candidates: [c(metric('terminated'), 0.912), c(metric('open'), 0.661)] };
+    const v = buildForm(choice('in_rnd', { 1: 'metric:in_rnd', 2: 'metric:terminated' }), r, matched([rnd, term]));
+    assert.equal(v.problem, undefined);
+    assert.equal(v.form.metric, 'terminated');
+    assert.deepEqual(v.form.filters, [{ field: 'rndWork', value: 'yes', op: 'eq' }]);
+  });
+  it('two items with two metrics and no filter to fall back to: the user is asked', () => {
+    const a = item(1, 'currently paused', [metric('currently_delayed'), metric('on_hold')]);
+    const b = item(2, 'on hold', [metric('on_hold'), metric('delayed')]);
+    assert.match(buildForm(choice('', { 1: 'metric:currently_delayed', 2: 'metric:on_hold' }), r, matched([a, b])).problem ?? '', /only one metric/);
+  });
+});
+
+describe('tidying the reading (names, codes, breakdowns, dates)', () => {
+  const people = ['Ajay Chauhan', 'Vaibhav Kot', 'Krushil Gajjar'];
+  const cond = (meaning: string, said = meaning) => ({ meaning, said, negated: false });
+  const tidy = (x: Partial<Reading>, question = 'q', codes: string[] = []) => tidyReading(emptyReading({ summary: 's', ...x }), { question, people, codes });
+
+  it('a condition naming a person becomes a name, related as the rest of it says', () => {
+    const t = tidy({ conditions: [cond('tl Vaibhav Kot', 'TL Vaibhav Kot')] });
+    assert.deepEqual(t.reading.conditions, []);
+    assert.deepEqual(t.reading.names, [{ kind: 'person', text: 'Vaibhav Kot', as: 'tl' }]);
+  });
+  it('a condition whose user words are only a name: the clean phrase is the relation', () => {
+    const t = tidy({ conditions: [cond('developer', 'Ajay')] });
+    assert.deepEqual(t.reading.names, [{ kind: 'person', text: 'Ajay', as: 'developer' }]);
+  });
+  it('a real rule said next to a name stays a condition', () => {
+    const t = tidy({ conditions: [cond('working on', 'is Ajay Chauhan working on')], names: [{ kind: 'person', text: 'Ajay Chauhan', as: 'developer' }] });
+    assert.equal(t.reading.conditions.length, 1);
+  });
+  it('a condition naming an existing project code becomes the project; a code left out is added', () => {
+    assert.deepEqual(tidy({ conditions: [cond('project', 'OPS-275')] }, 'how many sites are inside OPS-275?', ['OPS-275']).reading.names, [{ kind: 'project', text: 'OPS-275', as: '' }]);
+    assert.deepEqual(tidy({}, 'domains of RD-1', ['RD-1']).reading.names.map((n) => n.text), ['RD-1']);
+  });
+  it('in a breakdown question, a condition that only names a field is the breakdown', () => {
+    for (const m of ['status', 'per department', 'QA person']) {
+      const t = tidy({ action: 'breakdown', conditions: [cond(m)] });
+      assert.deepEqual(t.reading.conditions, [], m);
+      assert.deepEqual(t.reading.breakdownBy, [m]);
+      assert.equal(t.reading.action, 'breakdown');
+    }
+  });
+  it('a field with a value, a yes/no field, or any condition of a count question stays a condition', () => {
+    for (const m of ['status Reopened', 'role Developer', 'industry Operations', 'assigned to QA']) assert.equal(tidy({ action: 'breakdown', conditions: [cond(m)] }).reading.conditions.length, 1, m);
+    // core-12 / ho-38: "how many e-commerce projects" is a count, never split by industry.
+    assert.equal(tidy({ conditions: [cond('industry E-Commerce')] }).reading.conditions.length, 1);
+  });
+  it('two exact dates become the range when the reading has none; the condition holding them goes', () => {
+    const t = tidy({ conditions: [cond('between dates', 'in between 29 nov 2026 to 2 dec 2026')] }, 'how many domain are there in between 29 nov 2026 to 2 dec 2026');
+    assert.equal(t.reading.time.from, '2026-11-29');
+    assert.equal(t.reading.time.to, '2026-12-02');
+    assert.deepEqual(t.reading.conditions, []);
   });
 });
 

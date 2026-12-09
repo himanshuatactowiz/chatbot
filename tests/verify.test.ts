@@ -43,7 +43,9 @@ describe('buildForm: one decision per item', () => {
     assert.ok(v.fixes.some((f) => f.includes('replaced by qa_running')));
   });
 
-  it('two items choosing different metrics is a problem (the user is asked)', () => {
+  it('two items choosing different metrics, neither with a close filter, is a problem (the user is asked)', () => {
+    // QA Running's only filter, "Assigned to QA", is far below it: it never replaces the status.
+    const QA_RUNNING = { ...item(1, 'status QA Running', []), candidates: [c(metric('qa_running'), 0.9), c(value('qaPersonAssigned', 'yes'), 0.65)] };
     const terminated = item(2, 'terminated', [metric('terminated'), value('status', 'Terminated')]);
     const v = buildForm(choice('', { 1: 'metric:qa_running', 2: 'metric:terminated' }), reading(), matched([QA_RUNNING, terminated]));
     assert.match(v.problem ?? '', /only one metric/);

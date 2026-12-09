@@ -10,6 +10,8 @@
   "retrievalTopK": 6,
   "minScore": 0.3,
   "maxContextChars": 6000,
+  "conditionMinScore": 0.6,
+  "filterSwapMargin": 0.12,
   "coverMargin": 0.05,
   "unitMargin": 0.1,
   "lexicalWeight": 0.08,

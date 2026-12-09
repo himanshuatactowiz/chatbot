@@ -12,7 +12,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { ask, type Context } from '../src/ask.js';
 import { loadConfig } from '../src/config.js';
 import { closeDb, connectDb } from '../src/db.js';
-import { loadIndex } from '../src/rag/store.js';
+import { loadIndex } from '../src/rag/index.js';
 import { Refs } from '../src/refs.js';
 import { compactForm } from '../src/understand/form.js';
 import { CaseEvaluator, loadCases, SPLITS, type Split } from './cases.js';

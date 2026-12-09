@@ -5,8 +5,8 @@
  */
 import type { Config } from '../config.js';
 import { chatStream, embed } from '../llm.js';
-import type { StoredDoc } from '../types.js';
-import { search, type SearchHit } from './store.js';
+import type { StoredDoc } from './index.js';
+import { search, type SearchHit } from './index.js';
 
 const PROMPT = `You answer questions about an internal Task Management system (web-data-extraction projects) from the records given.
 A task/project has a code like RD-001; a domain is a website under a task.

@@ -9,7 +9,12 @@
  *  - A follow-up that changes the previous question starts from the previous form; one that lists it reuses it.
  *  - When no item is a metric, the metric is the base metric of what the question counts (All domains, Tasks…) if the
  *    model chose another metric of the same rows that adds a rule nobody stated: when every condition became a filter
- *    or the period's date, or when the question has no condition and that metric is no closer to the question.
+ *    or the period's date (and the metric is no condition's candidate), or when the question has no condition and that
+ *    metric is no closer to the question.
+ *  - A base metric has no rule, so it cannot stand for a condition: an item that chose one takes its closest
+ *    candidate when that is a metric with a rule, else the user is asked.
+ *  - Two items choosing two metrics: the item that loses least by becoming a filter of the other metric (by the
+ *    matcher's scores) becomes that filter; when neither can, the user is asked.
  */
 import { datesOf, dimsOf, getMetric } from '../metrics/catalog.js';
 import type { Dimension } from '../metrics/types.js';
@@ -17,7 +22,7 @@ import { emptyForm, type Form } from './form.js';
 import { baseFor, type Candidate, type Item, type Matched } from './match.js';
 import { rangePeriod, resolvePeriod } from './periods.js';
 import type { Reading } from './read.js';
-import { chosenCandidate, decidable, NONE, type Choice, type Decision } from './understand.js';
+import { candidateKey, chosenCandidate, decidable, NONE, type Choice, type Decision } from './understand.js';
 
 type Filter = Form['filters'][number];
 
@@ -32,9 +37,11 @@ export interface Verified {
   ask?: { question: string; options: string[] };
 }
 
-/** Does the metric select on status itself (qa_running, on_hold…)? Then a status filter is redundant. */
-const setsStatus = (metricId: string): boolean =>
-  Boolean(getMetric(metricId)?.stages.some((s) => '$match' in s && typeof s['$match'] === 'object' && s['$match'] !== null && 'status' in s['$match']));
+/** Does the metric select on this stored field itself (qa_running and reopened on status…)? */
+const selects = (metricId: string, path: string): boolean =>
+  Boolean(getMetric(metricId)?.stages.some((s) => '$match' in s && typeof s['$match'] === 'object' && s['$match'] !== null && path in s['$match']));
+/** Does the metric select on status itself? Then a status filter is redundant. */
+const setsStatus = (metricId: string): boolean => selects(metricId, 'status');
 
 /** "list them" / "which are those": the previous form, listed. */
 export function listPrevious(previous: Form): Form {
@@ -76,6 +83,35 @@ function filterFor(x: FilterDecision, dims: Record<string, Dimension>, metricId:
 }
 
 /**
+ * Two items chose two different metrics ("in R&D" -> In-R&D, "terminated" -> Terminated): one of them must be a
+ * filter of the other. For each, the best fixed-value candidate the other metric has as a field ("R&D work: yes"),
+ * and how much closer the item was to its metric than to that filter; the item that loses least becomes the filter,
+ * only when the filter is nearly as close as the metric (at most `maxLoss` below it: "QA Running" never becomes
+ * "Assigned to QA"). Changes the lists in place; leaves them when no item can become a filter (the user is asked).
+ */
+export function resolveTwoMetrics(metricsChosen: { item: Item; id: string }[], filters: FilterDecision[], fixes: string[], maxLoss = 0.12): void {
+  const ids = [...new Set(metricsChosen.map((m) => m.id))];
+  if (ids.length !== 2) return;
+  let best: { at: number; alt: Candidate; loss: number; other: string } | undefined;
+  metricsChosen.forEach((mc, at) => {
+    if (metricsChosen.filter((x) => x.id === mc.id).length > 1) return;
+    const other = ids.find((x) => x !== mc.id) as string;
+    const metric = getMetric(other);
+    if (!metric) return;
+    const dims = dimsOf(metric);
+    const own = mc.item.candidates.find((c) => c.entry.kind === 'metric' && c.entry.id === mc.id)?.score ?? 0;
+    const alt = mc.item.candidates.filter((c) => c.entry.kind === 'value' && dims[c.entry.id] && !(c.entry.id === 'status' && setsStatus(other)))
+      .sort((a, b) => b.score - a.score)[0];
+    if (alt && own - alt.score <= maxLoss && (!best || own - alt.score < best.loss)) best = { at, alt, loss: own - alt.score, other };
+  });
+  if (!best) return;
+  const [moved] = metricsChosen.splice(best.at, 1);
+  if (!moved) return;
+  filters.push({ item: moved.item, cand: best.alt, d: { use: candidateKey(best.alt.entry), value: '', op: 'eq' } });
+  fixes.push(`items chose ${ids.join(' and ')}: item ${moved.item.n} "${moved.item.text}" became the filter ${best.alt.entry.label} of ${best.other}`);
+}
+
+/**
  * The base metric to use instead of the model's metric, when no item chose a metric: the model's metric counts the
  * same rows as the base (same unit, no measures of its own) but adds a rule, and nothing in the question states it.
  */
@@ -87,6 +123,11 @@ export function baseMetric(chosen: string, filters: FilterDecision[], dateItems:
   if (model && (model.unit !== base.unit || model.measures?.length || model.rate)) return undefined;
   const dims = dimsOf(base);
   if (!filters.every((x) => dims[x.cand.entry.id] || x.item.nameKind === 'person')) return undefined;
+  // The model's metric is what a condition means: offered for it, and it selects on the very field that condition's
+  // filter is on ("status Reopened": Reopened selects on status). It states the rule: keep it.
+  const sameRule = filters.some((x) => x.item.source === 'condition' && x.item.candidates.some((c) => c.entry.kind === 'metric' && c.entry.id === chosen)
+    && Boolean(dims[x.cand.entry.id]) && selects(chosen, dims[x.cand.entry.id]?.path ?? ''));
+  if (sameRule) return undefined;
   const ruled = filters.filter((x) => x.item.source === 'condition').length + dateItems + (matched.absorbed?.length ?? 0);
   const conditions = matched.items.filter((i) => i.source === 'condition').length + (matched.absorbed?.length ?? 0);
   if (!model) return { id: base.id, why: `no metric chosen: used ${base.id}, the base metric of ${base.unit}` };
@@ -96,7 +137,12 @@ export function baseMetric(chosen: string, filters: FilterDecision[], dateItems:
   return undefined;
 }
 
-export function buildForm(choice: Choice, reading: Reading, matched: Matched, previous?: Form): Verified {
+export interface BuildOptions {
+  /** Two items with two metrics: how far below its metric a filter may score to replace it (resolveTwoMetrics). */
+  filterSwapMargin?: number;
+}
+
+export function buildForm(choice: Choice, reading: Reading, matched: Matched, previous?: Form, opts: BuildOptions = {}): Verified {
   const fixes: string[] = [];
   const changing = reading.followUp === 'change_previous' && previous?.intent === 'metric';
   const f: Form = changing ? structuredClone(previous) : emptyForm('metric');
@@ -115,12 +161,21 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     if (!d || d.use === NONE) { unclear.push(item); continue; }
     const cand = chosenCandidate(item, d.use);
     if (!cand) { problems.push(`item ${item.n} "${item.text}": "${d.use}" is not one of its candidates.`); continue; }
-    if (cand.entry.kind === 'metric') metricsChosen.push({ item, id: cand.entry.id });
+    if (cand.entry.kind === 'metric' && getMetric(cand.entry.id)?.base) {
+      const top = item.candidates[0];
+      // The condition's closest entry is that base metric: it names the rows counted ("cleared QA rounds"), no rule.
+      if (top?.entry.kind === 'metric' && top.entry.id === cand.entry.id) { fixes.push(`item ${item.n} "${item.text}" names the ${getMetric(cand.entry.id)?.unit ?? 'rows'} counted, not a rule`); continue; }
+      const ruled = top?.entry.kind === 'metric' && !getMetric(top.entry.id)?.base ? top.entry.id : undefined;
+      if (!ruled) { unclear.push(item); continue; }
+      fixes.push(`item ${item.n} "${item.text}": ${cand.entry.id} has no rule of its own, used its closest candidate ${ruled}`);
+      metricsChosen.push({ item, id: ruled });
+    } else if (cand.entry.kind === 'metric') metricsChosen.push({ item, id: cand.entry.id });
     else if (cand.entry.kind === 'date') dateItems.push({ item, id: cand.entry.id });
     else filterDecisions.push({ item, cand, d });
   }
   if (unclear.length) return { form: f, fixes, unclear };
 
+  resolveTwoMetrics(metricsChosen, filterDecisions, fixes, opts.filterSwapMargin);
   // The metric: the one an item chose, else the model's metric, else (a change) the previous one.
   const itemMetricIds = [...new Set(metricsChosen.map((m) => m.id))];
   if (itemMetricIds.length > 1) {

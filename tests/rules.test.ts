@@ -1,10 +1,10 @@
 /**
- * Rule parity: the business rules in src/metrics/rules.ts, used as ordinary filters, must give the same per-status
+ * Rule parity: the business rules in src/metrics/dimensions.ts, used as ordinary filters, must give the same per-status
  * counts as the dashboard's own pipelines, copied from its backend controllers (Admin view, no filters). If a rule
  * changes on either side, this fails. Also checks the QA filters against plain MongoDB. Needs MONGO_URI; skipped
  * without it.
  *
- * When the dashboard changes one of these rules, copy its new pipeline here AND its rule into src/metrics/rules.ts.
+ * When the dashboard changes one of these rules, copy its new pipeline here AND its rule into src/metrics/dimensions.ts.
  */
 import 'dotenv/config';
 import type { Db, Document } from 'mongodb';

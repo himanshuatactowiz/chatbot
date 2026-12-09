@@ -47,7 +47,7 @@ const LIST_FIELDS: Record<string, Document> = {
   kpisnapshots: { _id: 0, year: 1, month: 1, totalEligibleDevs: 1, snapshotDate: 1 },
 };
 
-/** Computed fields (rules.ts) the question filters or groups on, once each, in the order first used. */
+/** Computed fields (dimensions.ts) the question filters or groups on, once each, in the order first used. */
 function computedUsed(q: MetricQuery): { path: string; compute: Document[]; needsTask?: boolean | undefined }[] {
   const all = [
     ...q.filters.map((f) => ({ path: f.path, compute: f.compute, needsTask: f.needsTask })),

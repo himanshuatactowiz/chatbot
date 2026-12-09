@@ -1,5 +1,10 @@
 # Plan: Phase 2 of form understanding (general machinery, knowledge in data)
 
+> **Historical document (plan written 2026-12-03).** It describes the code as it was then (one-call form filling, `hints.ts`,
+> `shortlist.ts`, evidence quotes, dashboard pages). The current design is in [README.md](../README.md),
+> [docs/CODE-GUIDE.md](CODE-GUIDE.md) and [docs/ARCHITECTURE-BRAINSTORM.md](ARCHITECTURE-BRAINSTORM.md). Kept for the
+> reasoning behind later changes; file and line links in it may no longer exist.
+
 This plan replaces the "Proposed fixes and estimates" section of `docs/audit-2026-12-03.md`. Plan only: no code has been changed.
 
 Code audited: `semantic-layer` @ `e2f76e1`. Line numbers below refer to that commit.

@@ -27,6 +27,9 @@ question
   -> read             model: kind, count/list/breakdown, things, conditions (each     src/understand/read.ts
                       with the user's own words), names, period, breakdown, ranking,
                       follow-up (no catalog in the prompt)
+  -> tidy             code: a name, project code, breakdown or date range the reading  src/understand/read.ts
+                      put among the conditions goes where it belongs (people and
+                      codes from the database, field labels from the catalog)
   -> match            code: each condition / name / breakdown -> closest metrics,     src/understand/match.ts
                       field values, fields and dates by meaning (embeddings of the
                       reading's phrase and of the user's words, the closer one wins,
@@ -37,7 +40,7 @@ question
                       candidates or "none" (then the bot asks), and the metric; each
                       metric shown with its rule and how it differs from look-alikes
                       (src/metrics/distinct.ts); optionally several picks, and when
-                      they disagree the bot asks which was meant (consensus.ts)
+                      they disagree the bot asks which was meant (understand.ts)
   -> verify           code: decisions -> form; list, grouping, ranking and period     src/understand/verify.ts
                       set from the reading; with no item naming a metric, the base
                       metric of what is counted (All domains, Tasks, People…) unless
@@ -81,6 +84,8 @@ Understanding settings (all optional; defaults in `src/config.ts`):
 | --- | --- | --- |
 | `examplesK`, `exampleMinScore` | 4, 0.62 | solved questions shown as examples, and how similar they must be (0 = none) |
 | `lexicalWeight` | 0.08 | weight of word overlap (BM25, 0..1) added to embedding similarity (0 = embeddings only) |
+| `conditionMinScore` | 0.3 (0.6 in `model.json`) | a condition whose closest catalog entry scores below this is asked about, not guessed ("stuck", "critical") |
+| `filterSwapMargin` | 0.12 | two conditions chose two metrics: one may become a filter of the other only if that filter scores at most this much below its metric |
 | `pickSamples`, `sampleTemperature`, `agreement` | 1, 0.7, majority | pick N times; extra picks are sampled; disagreement asks the user (`unanimous`: any disagreement asks) |
 | `pickThink`, `thinkMaxTokens` | false, 3000 | thinking for the pick step only |
 | `readModel`, `pickModel` | "" | a different model for one step (empty = `chatModel`) |
@@ -205,7 +210,7 @@ a status or rule count domains (as the dashboard does) and also give the number 
 ### No dashboard pages: rules are filters
 
 The bot knows nothing about dashboard screens. A question is **metric × filters × grouping × period**, and the
-business rules some screens use are ordinary computed filters (`src/metrics/rules.ts`) that any question can combine:
+business rules some screens use are ordinary computed filters (`src/metrics/dimensions.ts`) that any question can combine:
 
 | Filter | Rule |
 | --- | --- |
@@ -234,12 +239,13 @@ business rules some screens use are ordinary computed filters (`src/metrics/rule
 
 ```
 src/
-  main.ts  ask.ts  answer.ts  records.ts  refs.ts  repl.ts  config.ts  db.ts  llm.ts
-  metrics/     types, rules, dimensions, catalog, domains, tasks, reports, build (pure), run
-  understand/  examples (few-shot bank), read (step 1), match (step 2), understand (step 3: pick), consensus (agreement of
-               several picks), verify (step 4), form, check, hints, periods
-  rag/         document-search index (build, sync, search)
-  server/      HTTP + SSE server, sessions (follow-ups keep the last form), chat logs
+  main.ts  ask.ts  answer.ts  records.ts  refs.ts  config.ts  db.ts  llm.ts
+  metrics/     types, dimensions (+ business rules), catalog, distinct, domains, tasks, reports (+ POCs, logs, KPI),
+               build (pure), run
+  understand/  examples (few-shot bank), read (step 1), match (step 2), understand (step 3: pick + agreement of several
+               picks), verify (step 4), form, check, periods
+  rag/         index.ts (allow-list, texts, embeddings, sync, store), search.ts
+  server/      server.ts (HTTP + SSE server, sessions for follow-ups, the queue, chat logs)
 public/        the chat page (plain JS, no build)
 tests/         *.test.ts (npm test), answers.ts, forms.ts, golden.ts, cases/
 ```

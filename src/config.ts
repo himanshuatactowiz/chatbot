@@ -23,6 +23,16 @@ export const ConfigSchema = z.object({
   /** Document search: records retrieved, minimum similarity, and characters of record text given to the model. */
   retrievalTopK: z.number().int().min(1).max(30).default(6),
   minScore: z.number().min(0).max(1).default(0.3),
+  /**
+   * Understanding: a condition whose closest catalog entry scores below this is not guessed at: the bot asks what it
+   * means ("stuck", "critical"). Separate from minScore, which is for document search.
+   */
+  conditionMinScore: z.number().min(0).max(1).default(0.3),
+  /**
+   * Understanding: when two conditions chose two metrics, one may become a filter of the other only if that filter
+   * scores at most this much below its metric (so "in R&D" can become "R&D work: yes", "QA Running" never "Assigned").
+   */
+  filterSwapMargin: z.number().min(0).max(1).default(0.12),
   /** Understanding: a metric this close to a condition's best candidate (cosine) is offered for it too. */
   coverMargin: z.number().min(0).max(1).default(0.05),
   /** Understanding: metrics whose unit is this far below the best match of what the question counts count other things. */

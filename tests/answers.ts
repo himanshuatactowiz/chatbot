@@ -11,7 +11,7 @@ import { answerForm, userErrorAnswer, type Context } from '../src/ask.js';
 import { closeDb, connectDb } from '../src/db.js';
 import { Refs } from '../src/refs.js';
 import { FormSchema } from '../src/understand/form.js';
-import { findHints } from '../src/understand/hints.js';
+import { findHints } from '../src/refs.js';
 import { CaseEvaluator, loadCases } from './cases.js';
 
 process.env['NO_QUERY_LOG'] = '1';

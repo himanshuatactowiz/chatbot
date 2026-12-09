@@ -8,10 +8,12 @@
 import { z } from 'zod';
 import type { Config } from '../config.js';
 import { chatJson, type Message, type OnCall } from '../llm.js';
-import { DOMAIN_STATUSES, ROLES } from '../metrics/dimensions.js';
+import { METRICS } from '../metrics/catalog.js';
+import { DIMENSIONS, DOMAIN_STATUSES, ROLES } from '../metrics/dimensions.js';
 import { examplesBlock, type Similar } from './examples.js';
 import { compactForm, type Form } from './form.js';
-import { PERIOD_HELP } from './periods.js';
+import { tokens } from './match.js';
+import { datesIn, PERIOD_HELP } from './periods.js';
 
 export const KINDS = ['data', 'details', 'search', 'other'] as const;
 export const ACTIONS = ['count', 'list', 'breakdown'] as const;
@@ -89,7 +91,7 @@ FIELDS
 - conditions: every condition the user puts on the things, one per item, as a short clean phrase with typos fixed: a status ("status QA Running"), a state ("currently in QA", "sent to QA", "assigned to a QA person", "R&D work", "delayed now"), a type or value ("feasible", "department R&D", "role Developer", "platform app"), a number ("delay count more than 2"). Not the things themselves, not names, not dates, not the breakdown. Write a status name only when the user's words mean exactly that status; otherwise keep their meaning in plain words. said: the user's own words for this condition, copied from the question as written (typos and all). negated: true when the user excludes it ("not", "except", "without").
 - names: real people, project codes, websites, POCs or annotations written in the question, copied as written. as: how a person relates ("developer", "TL", "manager", "QA person", "reports to", "posted by", "assigned by"; empty if not said). Roles alone ("QA", "the TL", "developers") are conditions, not names.
 - time: period as one token (${PERIOD_HELP}) for one span of time ("last month", "in October 2026" = 2026-10, "this week"), or from/to as YYYY-MM-DD for "between A and B"; which: the date it applies to only if the question names it (created, completed, target/due, assigned, reopened, posted); perEach only to split the count into one row per day / week / month / year ("month by month", "per week", "daily", "monthly trend"). A single month is a period, never perEach.
-- breakdownBy: what to break down by, in plain words ("developer", "TL", "status", "region"). "who" means the person doing the work, usually "developer".
+- breakdownBy: what to break down by, in plain words ("developer", "TL", "status", "region"). "who" means the person doing the work, usually "developer". A field to split by ("per status", "department wise", "by QA person") goes here, never in conditions.
 - ranking: order most | least | latest | oldest; top: N for "top N", 1 when the question asks for one ("which developer has the most"), else 0.
 - measure: fn sum | avg | min | max and of (the number), for "average delay count" etc.
 - perGroup: for thresholds on a breakdown ("developers with more than 5 domains"): op and value.
@@ -141,7 +143,9 @@ export async function read(cfg: Config, input: ReadInput, signal?: AbortSignal, 
     { role: 'system', content: readSystemPrompt(new Date().toISOString().slice(0, 10)) },
     { role: 'user', content: readUserPrompt(input) },
   ];
-  const raw = await chatJson(cfg, messages, readingJsonSchema(), signal, onCall, 'read', call);
+  // A long question (a pasted URL) makes a long summary: the budget grows with it, so the reply is not cut off.
+  const numPredict = cfg.formMaxTokens + Math.ceil(input.question.length / 2);
+  const raw = await chatJson(cfg, messages, readingJsonSchema(), signal, onCall, 'read', { ...call, numPredict });
   const parsed = ReadingSchema.safeParse(raw);
   if (!parsed.success) throw new Error(`The model's reading did not match the schema: ${parsed.error.message.slice(0, 300)}`);
   return cleanReading(parsed.data);
@@ -155,4 +159,93 @@ export function cleanReading(r: Reading): Reading {
     names: r.names.filter((n) => n.text.trim()),
     breakdownBy: r.breakdownBy.filter((b) => b.trim()),
   };
+}
+
+/**
+ * The catalog's own words: metric labels, field labels and fixed values (not aliases or descriptions). A word of the
+ * question that is none of these and is part of a person's name is the name, not a business word.
+ */
+const CATALOG_WORDS = new Set([
+  ...METRICS.flatMap((m) => tokens(m.label)),
+  ...Object.values(DIMENSIONS).flatMap((dims) => Object.values(dims).flatMap((d) => [...tokens(d.label), ...(d.values ?? []).flatMap((v) => tokens(v))])),
+]);
+
+/** Labels of fields one can split by (a yes/no field's label is itself a condition: "Assigned to QA"), as words. */
+const FIELD_LABELS = [...new Set(Object.values(DIMENSIONS).flatMap((dims) => Object.values(dims).filter((d) => d.kind !== 'bool').map((d) => d.label)))]
+  .map((label) => ({ label, words: tokens(label) }));
+
+export interface TidyInput {
+  question: string;
+  /** Every person's full name (refs.people()). */
+  people: readonly string[];
+  /** Project codes written in the question that exist (hints). */
+  codes: readonly string[];
+}
+
+/**
+ * Puts what the reading wrote in the wrong place where it belongs, using only the catalog's own words and the
+ * database, never word lists:
+ *  - a condition naming a person ("tl Vaibhav Kot", "developer" said as "Ajay") becomes a name, related as the rest of
+ *    the condition says; a person is a word of someone's name that is not a word of the catalog;
+ *  - a condition naming a project code that exists becomes a project name;
+ *  - in a breakdown question, a condition that only names a field ("status", "per department", "QA person") becomes
+ *    the breakdown;
+ *  - two exact dates in the question, when the reading has no time, become the range, and a condition that only
+ *    held those dates is dropped.
+ */
+export function tidyReading(r: Reading, input: TidyInput): { reading: Reading; fixes: string[] } {
+  const fixes: string[] = [];
+  const nameWords = new Set(input.people.flatMap((p) => p.toLowerCase().split(/\s+/)).filter((w) => w.length >= 3 && !CATALOG_WORDS.has(tokens(w)[0] ?? w)));
+  const isNameWord = (w: string): boolean => nameWords.has(w.toLowerCase());
+  const words = (s: string): string[] => s.split(/[^\p{L}\p{N}&-]+/u).filter(Boolean);
+  const names = [...r.names];
+  const has = (text: string): boolean => names.some((n) => n.text.toLowerCase() === text.toLowerCase());
+  const conditions: Reading['conditions'] = [];
+  const breakdownBy = [...r.breakdownBy];
+  const action = r.action;
+  let time = r.time;
+
+  const timeless = !time.period && !time.from && !time.to && !time.perEach;
+  const days = datesIn(input.question).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  const range = timeless && days.length === 2 ? { from: days[0] as string, to: days[1] as string } : undefined;
+  if (range) { time = { ...time, from: range.from, to: range.to }; fixes.push(`period ${range.from}..${range.to} from the dates in the question`); }
+
+  for (const c of r.conditions) {
+    const said = c.said || c.meaning;
+    // A project code that exists.
+    const code = input.codes.find((x) => `${c.meaning} ${said}`.toLowerCase().includes(x.toLowerCase()));
+    if (code) {
+      if (!has(code)) names.push({ kind: 'project', text: code, as: '' });
+      fixes.push(`condition "${c.meaning}" is the project ${code}`);
+      continue;
+    }
+    // A person: the name words of the clean phrase, else of the user's words when those are only the name.
+    const inMeaning = words(c.meaning).filter(isNameWord);
+    const saidWords = words(said);
+    const inSaid = saidWords.filter(isNameWord);
+    const onlyName = inSaid.length > 0 && saidWords.every((w) => isNameWord(w) || !CATALOG_WORDS.has(tokens(w)[0] ?? w));
+    const person = inMeaning.length ? inMeaning : onlyName ? inSaid : [];
+    if (person.length) {
+      const text = person.join(' ');
+      const as = words(c.meaning).filter((w) => !isNameWord(w)).join(' ');
+      if (!has(text)) names.push({ kind: 'person', text, as });
+      fixes.push(`condition "${c.meaning}" is the person ${text}${as ? ` (${as})` : ''}`);
+      continue;
+    }
+    // Only the dates of the range.
+    if (range && datesIn(said).length) { fixes.push(`condition "${c.meaning}" is the period`); continue; }
+    // In a breakdown question, a condition that is only a field's name (and words that are not the catalog's) is
+    // what to split by.
+    const mine = tokens(c.meaning);
+    const field = r.action === 'breakdown' && !c.negated ? FIELD_LABELS.find((f) => f.words.every((w) => mine.includes(w)) && mine.every((w) => f.words.includes(w) || !CATALOG_WORDS.has(w))) : undefined;
+    if (field) {
+      breakdownBy.push(c.meaning);
+      fixes.push(`condition "${c.meaning}" names the field ${field.label}: a breakdown`);
+      continue;
+    }
+    conditions.push(c);
+  }
+  // A project code the reading left out of a data question.
+  if (r.kind === 'data') for (const code of input.codes) if (!has(code)) { names.push({ kind: 'project', text: code, as: '' }); fixes.push(`added the project ${code} named in the question`); }
+  return { reading: { ...r, conditions, names, breakdownBy, action, time }, fixes };
 }

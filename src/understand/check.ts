@@ -23,7 +23,7 @@ export type AggFn = Form['aggregates'][number]['fn'];
 
 export interface ResolvedFilter {
   dim: string; label: string; path: string; kind: Dimension['kind']; op?: FilterOp; values: unknown[]; shown: string[];
-  /** A computed field (metrics/rules.ts): the stages that compute it, whether they read the task, and its rule. */
+  /** A computed field (metrics/dimensions.ts): the stages that compute it, whether they read the task, and its rule. */
   compute?: Document[]; needsTask?: boolean; rule?: string;
 }
 export interface ResolvedAggregate { id: string; label: string; fn: AggFn; path: string }

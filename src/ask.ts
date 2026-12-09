@@ -18,16 +18,14 @@ import { datesOf, dimsOf, getMetric, METRICS } from './metrics/catalog.js';
 import { runMetric, type MetricResult } from './metrics/run.js';
 import { searchDocs } from './rag/search.js';
 import { recordCards, type RecordRef } from './records.js';
-import { ClarifyError, UnknownValueError, type Refs } from './refs.js';
-import type { StoredDoc } from './types.js';
+import { ClarifyError, findHints, type Hints, type Refs, UnknownValueError } from './refs.js';
+import type { StoredDoc } from './rag/index.js';
 import { checkForm, FormProblem, type MetricQuery, type ResolvedFilter } from './understand/check.js';
 import { emptyForm, type Form } from './understand/form.js';
-import { findHints, type Hints } from './understand/hints.js';
-import { agree } from './understand/consensus.js';
 import { exampleBankFor, type Example, type Similar } from './understand/examples.js';
 import { baseFor, matcherFor, unmatched, type Matched } from './understand/match.js';
-import { read, type Reading } from './understand/read.js';
-import { pickMany, type Choice, type PickInput } from './understand/understand.js';
+import { read, tidyReading, type Reading } from './understand/read.js';
+import { agree, pickMany, type Choice, type PickInput } from './understand/understand.js';
 import { buildForm, listPrevious, recordsForm } from './understand/verify.js';
 
 export interface Context { db: Db; refs: Refs; docs: () => readonly StoredDoc[] }
@@ -240,7 +238,11 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   const examples = cfg.examplesK
     ? await exampleBankFor(cfg).similar(question, cfg.examplesK, cfg.exampleMinScore, opts.skipExample).catch(() => [])
     : [];
-  const reading = await read(cfg, { question, previous: opts.previous, examples }, opts.signal, onCall);
+  const raw = await read(cfg, { question, previous: opts.previous, examples }, opts.signal, onCall);
+  // What the reading put in the wrong place (a name as a condition, a breakdown as a condition…), from the database.
+  const tidy = tidyReading(raw, { question, people: (await ctx.refs.people()).map((p) => p.name), codes: hints.codes });
+  const reading = tidy.reading;
+  fixes.push(...tidy.fixes);
   let form: Form = emptyForm('unsupported');
   const result = (outcome: Understood['outcome'], extra: { query?: MetricQuery | undefined; answer?: Answer } = {}): Understood =>
     ({ form, reading, hints, outcome, attempts: calls.length, problems, fixes, calls, matched, choices, examples, votes, ...extra });
@@ -250,6 +252,11 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
     } catch (e) {
       const userError = userErrorAnswer(e);
       if (userError) return result('clarify', { answer: userError });
+      // A details question that names no record we know: ask which one, never fail.
+      if (e instanceof FormProblem && form.intent === 'record') {
+        problems.push(e.message);
+        return result('clarify', { answer: clarifyAnswer('Which task (project code), website or person do you mean?', []) });
+      }
       throw e;
     }
   };
@@ -263,12 +270,17 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   if (reading.followUp === 'list_previous') {
     return result('clarify', { answer: messageAnswer('clarify', "I don't have an earlier answer to list here. Which items should I list (for example \"list the domains in QA Running\")?") });
   }
-  if (reading.kind === 'details') { form = recordsForm(reading); return checked(); }
+  if (reading.kind === 'details') {
+    form = recordsForm(reading);
+    // The reading named no record: the codes and websites written in the question are the records.
+    if (!form.records.length) { form.records = recordRefs(form, hints); if (form.records.length) fixes.push('records from the codes and websites in the question'); }
+    return checked();
+  }
   if (reading.kind === 'search') { form = emptyForm('search'); return checked(); }
   if (reading.kind === 'other') { form = emptyForm('unsupported'); return checked(); }
 
   matched = await matcherFor(cfg).match(reading, { coverMargin: cfg.coverMargin, unitMargin: cfg.unitMargin, lexicalWeight: cfg.lexicalWeight });
-  const lost = unmatched(matched, cfg.minScore);
+  const lost = unmatched(matched, cfg.conditionMinScore);
   if (lost.length) {
     const options = closest(matched, lost);
     logUnanswered(question, form);
@@ -282,9 +294,9 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   const picked = await pickMany(cfg, input, cfg.pickSamples, opts.signal, onCall, baseFor(found));
   choices.push(...picked);
   // No repair call: in the 2026-12-04 eval a second pick fixed 3 of 12 forms and turned 5 into a wrong answer. A form
-  // that fails the checks is asked about instead. Several picks that disagree are asked about too (consensus.ts).
+  // that fails the checks is asked about instead. Several picks that disagree are asked about too (agree() in understand.ts).
   try {
-    const agreed = agree(picked, (c) => buildForm(c, reading, found, opts.previous?.form), cfg.agreement);
+    const agreed = agree(picked, (c) => buildForm(c, reading, found, opts.previous?.form, { filterSwapMargin: cfg.filterSwapMargin }), cfg.agreement);
     votes = agreed.votes;
     if (agreed.ask) {
       logUnanswered(question, agreed.verified.form);

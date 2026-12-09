@@ -13,7 +13,7 @@ import { recordCards } from '../src/records.js';
 import { ClarifyError, UnknownValueError } from '../src/refs.js';
 import { checkForm, FormProblem } from '../src/understand/check.js';
 import type { Form } from '../src/understand/form.js';
-import type { Hints } from '../src/understand/hints.js';
+import type { Hints } from '../src/refs.js';
 
 const sortedJson = (o: Record<string, unknown>): string => JSON.stringify(Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b))));
 const totals = (t: Totals): string => `${t.rows}|${t.distinct ?? ''}|${sortedJson(t.measures)}`;
