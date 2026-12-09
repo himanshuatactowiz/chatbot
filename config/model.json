@@ -9,5 +9,17 @@
   "answerMaxTokens": 400,
   "retrievalTopK": 6,
   "minScore": 0.3,
-  "maxContextChars": 6000
+  "maxContextChars": 6000,
+  "coverMargin": 0.05,
+  "unitMargin": 0.1,
+  "lexicalWeight": 0.08,
+  "examplesK": 4,
+  "exampleMinScore": 0.62,
+  "pickSamples": 1,
+  "sampleTemperature": 0.7,
+  "agreement": "majority",
+  "pickThink": false,
+  "thinkMaxTokens": 3000,
+  "readModel": "",
+  "pickModel": ""
 }

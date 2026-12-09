@@ -67,7 +67,7 @@ const bag: Embedder = async (texts) => {
 
 describe('matching by meaning', () => {
   const matcher = new Matcher(bag);
-  const reading = (conditions: string[], extra = {}) => emptyReading({ summary: 'count domains', conditions: conditions.map((meaning) => ({ meaning, negated: false })), ...extra });
+  const reading = (conditions: string[], extra = {}) => emptyReading({ summary: 'count domains', conditions: conditions.map((meaning) => ({ meaning, said: '', negated: false })), ...extra });
 
   it('has an entry for every metric, and no status value that has its own metric', () => {
     const entries = buildEntries();

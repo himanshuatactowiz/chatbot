@@ -15,7 +15,7 @@ const ESCALATION_DIMS: Record<string, Dimension> = {
 
 export const TASK_METRICS: Metric[] = [
   {
-    ...task, id: 'tasks', label: 'Tasks (projects)',
+    ...task, id: 'tasks', base: true, label: 'Tasks (projects)',
     aliases: ['total tasks', 'total task', 'all tasks', 'projects', 'project codes'],
     description: 'Task records (one per project code), R&D and Operations: narrow them with filters (department, task type, industry, TL…). Date filter: the task assign date unless another date is named.',
     source: 'tasks collection',
@@ -80,7 +80,7 @@ export const TASK_METRICS: Metric[] = [
     extraDims: ESCALATION_DIMS,
   },
   {
-    ...task, id: 'all_escalations', label: 'All escalations', defaultDate: 'raised', unit: 'escalations',
+    ...task, id: 'all_escalations', base: true, label: 'All escalations', defaultDate: 'raised', unit: 'escalations',
     aliases: ['all escalations', 'total escalations', 'escalations per scope', 'escalations by status'],
     description: 'All escalations (Open and Resolved) stored on tasks.',
     source: 'backend/models/Escalation.js',
@@ -95,7 +95,7 @@ export const TASK_METRICS: Metric[] = [
 
 export const USER_METRICS: Metric[] = [
   {
-    collection: 'users', defaultDate: 'created', unit: 'people', id: 'people', label: 'People',
+    collection: 'users', defaultDate: 'created', unit: 'people', id: 'people', base: true, label: 'People',
     aliases: ['people', 'users', 'employees', 'team members', 'staff', 'reports to', 'who reports'],
     description: 'User accounts (active and inactive unless "active" is asked). Filter by role, designation, who they report to, or active.',
     source: 'users collection',

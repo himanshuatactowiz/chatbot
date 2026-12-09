@@ -11,6 +11,12 @@
  *  - what is counted: the reading's "things" is compared with every metric's unit. A metric offered for a condition
  *    that counts something else ("POCs" for "POC tasks") is taken away when the condition has a filter on a metric
  *    that counts the right things (Task type: POC on Tasks).
+ *
+ * A condition is compared twice, as the reading phrased it and in the user's own words ("said"), and keeps the closer
+ * of the two: a reading that renamed what the user said ("awaiting QA check" -> "ReviewPending") cannot hide the entry
+ * the user meant. Word overlap (BM25 over the same entry text) is added to the similarity with a small weight
+ * (lexicalWeight), so a value the user names literally ("operations" -> Department: Operations) is not outranked by
+ * one that only sounds alike.
  */
 import type { Config } from '../config.js';
 import { embed } from '../llm.js';
@@ -44,6 +50,8 @@ export interface Item {
   nameKind?: Reading['names'][number]['kind'];
   /** For names: the name exactly as written ("Rahul Shah"), without how the person relates. */
   name?: string;
+  /** For conditions: the user's own words, when the reading phrased them differently. */
+  said?: string;
   candidates: Candidate[];
 }
 
@@ -52,6 +60,8 @@ export interface MatchOptions {
   coverMargin?: number;
   /** Metrics whose unit is this far below the best match of "things" count something else. */
   unitMargin?: number;
+  /** Weight of word overlap (BM25, 0..1 per query) added to the embedding similarity. */
+  lexicalWeight?: number;
 }
 
 export interface Matched {
@@ -64,6 +74,10 @@ export interface Matched {
   measure: Candidate[];
   /** Per metric id: how close its unit is to what the question counts (the reading's "things"); empty if not said. */
   units: Record<string, number>;
+  /** Per metric id: how close it is to the whole question (the summary), for every metric. */
+  summaryScores?: Record<string, number>;
+  /** Conditions that only named the date the period is on ("completed" with which: completed): not items. */
+  absorbed?: string[];
 }
 
 export type Embedder = (texts: string[], kind: 'document' | 'query') => Promise<number[][]>;
@@ -124,6 +138,41 @@ const UNITS = [...new Set(METRICS.map((m) => m.unit))];
 
 const dot = (a: number[], b: number[]): number => a.reduce((s, x, i) => s + x * (b[i] ?? 0), 0);
 
+/** Words of a text for word overlap: lower case, letters and digits, a plural "s" dropped. No word lists. */
+export function tokens(text: string): string[] {
+  return text.toLowerCase().split(/[^a-z0-9&]+/).filter(Boolean).map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w));
+}
+
+/** BM25 over the entries' text: how much of a query's wording an entry contains, rare words weighing more. */
+export class Lexical {
+  private readonly docs: Map<string, number>[];
+  private readonly lengths: number[];
+  private readonly avg: number;
+  private readonly idf = new Map<string, number>();
+  constructor(texts: readonly string[], private readonly k1 = 1.2, private readonly b = 0.75) {
+    this.docs = texts.map((t) => { const m = new Map<string, number>(); for (const w of tokens(t)) m.set(w, (m.get(w) ?? 0) + 1); return m; });
+    this.lengths = this.docs.map((d) => [...d.values()].reduce((a, x) => a + x, 0));
+    this.avg = this.lengths.reduce((a, x) => a + x, 0) / Math.max(1, this.lengths.length);
+    const df = new Map<string, number>();
+    for (const d of this.docs) for (const w of d.keys()) df.set(w, (df.get(w) ?? 0) + 1);
+    const n = this.docs.length;
+    for (const [w, f] of df) this.idf.set(w, Math.log(1 + (n - f + 0.5) / (f + 0.5)));
+  }
+
+  /** Per entry, its BM25 score for the query divided by the best entry's (0..1); all zeros when no word is shared. */
+  scores(query: string): number[] {
+    const q = [...new Set(tokens(query))];
+    const raw = this.docs.map((d, i) => q.reduce((sum, w) => {
+      const f = d.get(w) ?? 0;
+      if (!f) return sum;
+      const len = this.lengths[i] ?? 0;
+      return sum + (this.idf.get(w) ?? 0) * ((f * (this.k1 + 1)) / (f + this.k1 * (1 - this.b + this.b * (len / (this.avg || 1)))));
+    }, 0));
+    const best = Math.max(0, ...raw);
+    return best > 0 ? raw.map((x) => x / best) : raw;
+  }
+}
+
 
 const PER_ITEM = 5;
 /** Most metrics added to a condition by coverage. */
@@ -132,7 +181,10 @@ const MAX_COVER = 3;
 export class Matcher {
   private vectors: Promise<number[][]> | undefined;
   private unitVectors: Promise<number[][]> | undefined;
-  constructor(private readonly embedder: Embedder, readonly entries: Entry[] = buildEntries()) {}
+  private readonly lexical: Lexical;
+  constructor(private readonly embedder: Embedder, readonly entries: Entry[] = buildEntries()) {
+    this.lexical = new Lexical(entries.map((e) => e.text));
+  }
 
   private index(): Promise<number[][]> {
     this.vectors ??= this.embedder(this.entries.map((e) => e.text), 'document');
@@ -146,14 +198,23 @@ export class Matcher {
     return this.unitVectors;
   }
 
-  private scored(q: number[], all: number[][], keep: (e: Entry) => boolean): Candidate[] {
-    return this.entries.map((entry, i) => ({ entry, score: dot(q, all[i] ?? []) }))
+  /**
+   * Entries by closeness to a query: the best embedding similarity over the query's phrasings (`qs`), plus
+   * `weight` × word overlap with `words` (the same phrasings as text).
+   */
+  private scored(qs: number[] | number[][], all: number[][], keep: (e: Entry) => boolean, words = '', weight = 0): Candidate[] {
+    const vecs = (Array.isArray(qs[0]) ? qs : [qs]) as number[][];
+    const lex = weight > 0 && words.trim() ? this.lexical.scores(words) : undefined;
+    return this.entries.map((entry, i) => ({
+      entry,
+      score: Math.max(...vecs.map((q) => dot(q, all[i] ?? []))) + (lex ? weight * (lex[i] ?? 0) : 0),
+    }))
       .filter((c) => keep(c.entry))
       .sort((a, b) => b.score - a.score);
   }
 
-  private rank(q: number[], all: number[][], keep: (e: Entry) => boolean, max: number): Candidate[] {
-    return this.scored(q, all, keep).slice(0, max);
+  private rank(q: number[], all: number[][], keep: (e: Entry) => boolean, max: number, words = '', weight = 0): Candidate[] {
+    return this.scored(q, all, keep, words, weight).slice(0, max);
   }
 
   async match(reading: Reading, opts: MatchOptions = {}): Promise<Matched> {
@@ -161,9 +222,13 @@ export class Matcher {
     const conds = reading.conditions;
     const people = reading.names.filter((n) => n.kind === 'person');
     const things = reading.things.trim();
+    const lw = opts.lexicalWeight ?? 0;
+    // The user's own words for a condition, when the reading phrased them differently (compared too).
+    const saids = conds.map((c) => (c.said.trim() && c.said.trim().toLowerCase() !== c.meaning.trim().toLowerCase() ? c.said.trim() : ''));
     const queries = [
       reading.summary || reading.things || 'count',
       ...conds.map((c) => c.meaning),
+      ...saids.filter(Boolean),
       ...people.map((p) => p.as || 'developer'),
       ...reading.breakdownBy,
       ...(reading.measure.of ? [reading.measure.of] : []),
@@ -177,6 +242,7 @@ export class Matcher {
     const t = reading.time;
     const timed = Boolean(t.period || t.from || t.to || t.perEach);
     const condVecs = conds.map(() => next());
+    const saidVecs = saids.map((x) => (x ? next() : undefined));
     const personVecs = people.map(() => next());
     const breakdownVecs = reading.breakdownBy.map(() => next());
     const measureVec = reading.measure.of ? next() : undefined;
@@ -191,15 +257,21 @@ export class Matcher {
     }
     const relevant = opts.unitMargin !== undefined && things ? relevance(units, opts.unitMargin) : undefined;
 
-    const metrics = this.rank(vecs[0] ?? [], all, (e) => e.kind === 'metric', 6);
+    const summaryText = reading.summary || reading.things || '';
+    const allMetrics = this.scored(vecs[0] ?? [], all, (e) => e.kind === 'metric', summaryText, lw);
+    const metrics = allMetrics.slice(0, 6);
+    const summaryScores = Object.fromEntries(allMetrics.map((c) => [c.entry.id, c.score]));
     const items: Item[] = [];
+    const absorbed: string[] = [];
     conds.forEach((c, i) => {
-      const ranked = this.scored(condVecs[i] ?? [], all, (e) => (e.kind === 'date' ? timed : e.kind !== 'field' || Boolean(e.open)));
+      const said = saids[i] ?? '';
+      const phrasings = [condVecs[i] ?? [], ...(said ? [saidVecs[i] ?? []] : [])];
+      const ranked = this.scored(phrasings, all, (e) => (e.kind === 'date' ? timed : e.kind !== 'field' || Boolean(e.open)), `${c.meaning} ${said}`, lw);
       const candidates = conditionCandidates(ranked, relevant, opts.coverMargin ?? 0);
       // The condition is the date word the reading already named ("completed" with which: completed): the period
       // covers it, so it is not offered to pick, where a metric named like it ("completed after target") would win.
-      if (t.which && candidates.some((cd) => cd.entry.kind === 'date' && cd.entry.id === t.which)) return;
-      items.push({ n: items.length + 1, source: 'condition', text: c.meaning, negated: c.negated, candidates });
+      if (t.which && candidates.some((cd) => cd.entry.kind === 'date' && cd.entry.id === t.which)) { absorbed.push(c.meaning); return; }
+      items.push({ n: items.length + 1, source: 'condition', text: c.meaning, negated: c.negated, candidates, ...(said ? { said } : {}) });
     });
     for (const p of people) {
       items.push({
@@ -214,9 +286,9 @@ export class Matcher {
         candidates: n.kind === 'project' && project ? [{ entry: project, score: 1 }] : [],
       });
     }
-    const breakdown = breakdownVecs.map((v) => this.rank(v, all, (e) => e.kind === 'field', 12));
+    const breakdown = breakdownVecs.map((v, i) => this.rank(v, all, (e) => e.kind === 'field', 12, reading.breakdownBy[i] ?? '', lw));
     const measure = measureVec ? this.rank(measureVec, all, (e) => e.kind === 'field' && e.dimKind === 'number', 8) : [];
-    return { items, metrics, breakdown, measure, units };
+    return { items, metrics, breakdown, measure, units, summaryScores, absorbed };
   }
 }
 
@@ -275,6 +347,16 @@ export function matcherFor(cfg: Config): Matcher {
   const key = `${cfg.baseUrl}|${cfg.embedModel}`;
   if (!shared || shared.key !== key) shared = { key, matcher: new Matcher((texts, kind) => embed(cfg, texts, kind)) };
   return shared.matcher;
+}
+
+/** The base metric (Metric.base) of what the question counts: the unit closest to the reading's "things". */
+export function baseFor(m: Matched): string | undefined {
+  let best: { unit: string; score: number } | undefined;
+  for (const metric of METRICS) {
+    const score = m.units[metric.id];
+    if (score !== undefined && (!best || score > best.score)) best = { unit: metric.unit, score };
+  }
+  return best ? METRICS.find((x) => x.base && x.unit === best.unit)?.id : undefined;
 }
 
 /** Items no candidate comes close to (below minScore): the bot asks about them before guessing. */

@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { Config } from '../config.js';
 import { chatJson, type Message, type OnCall } from '../llm.js';
 import { DOMAIN_STATUSES, ROLES } from '../metrics/dimensions.js';
+import { examplesBlock, type Similar } from './examples.js';
 import { compactForm, type Form } from './form.js';
 import { PERIOD_HELP } from './periods.js';
 
@@ -36,7 +37,7 @@ export const ReadingSchema = z.object({
   summary: z.string().default(''),
   action: z.enum(ACTIONS).catch('count'),
   things: z.string().default(''),
-  conditions: z.array(z.object({ meaning: z.string(), negated: z.boolean().default(false) })).default([]),
+  conditions: z.array(z.object({ meaning: z.string(), said: z.string().default(''), negated: z.boolean().default(false) })).default([]),
   names: z.array(z.object({ kind: z.enum(NAME_KINDS), text: z.string(), as: z.string().default('') })).default([]),
   time: TimeSchema.default({ period: '', from: '', to: '', which: '', perEach: '' }),
   breakdownBy: z.array(z.string()).default([]),
@@ -61,7 +62,7 @@ export function readingJsonSchema(): Record<string, unknown> {
       summary: str,
       action: oneOf(ACTIONS),
       things: str,
-      conditions: { type: 'array', items: { type: 'object', properties: { meaning: str, negated: { type: 'boolean' } }, required: ['meaning'] } },
+      conditions: { type: 'array', items: { type: 'object', properties: { meaning: str, said: str, negated: { type: 'boolean' } }, required: ['meaning', 'said'] } },
       names: { type: 'array', items: { type: 'object', properties: { kind: oneOf(NAME_KINDS), text: str, as: str }, required: ['kind', 'text'] } },
       time: { type: 'object', properties: { period: str, from: str, to: str, which: oneOf(DATE_WHICH), perEach: oneOf(BUCKETS) } },
       breakdownBy: { type: 'array', items: str },
@@ -85,7 +86,7 @@ FIELDS
 - summary: the question rewritten as one clear sentence, typos fixed, follow-ups made complete (e.g. "count domains whose status is QA Running").
 - action: count | list ("list", "which", "show me", "give me the …", "what are those") | breakdown ("per X", "X wise", "by X", "who has the most").
 - things: always filled: what is counted or listed, in plain words (domains, tasks, people, QA rounds, escalations…); "websites" and "sites" are domains. "Tasks" asked about a status means the same as domains.
-- conditions: every condition the user puts on the things, one per item, as a short clean phrase with typos fixed: a status ("status QA Running"), a state ("currently in QA", "sent to QA", "assigned to a QA person", "R&D work", "delayed now"), a type or value ("feasible", "department R&D", "role Developer", "platform app"), a number ("delay count more than 2"). Not the things themselves, not names, not dates, not the breakdown. negated: true when the user excludes it ("not", "except", "without").
+- conditions: every condition the user puts on the things, one per item, as a short clean phrase with typos fixed: a status ("status QA Running"), a state ("currently in QA", "sent to QA", "assigned to a QA person", "R&D work", "delayed now"), a type or value ("feasible", "department R&D", "role Developer", "platform app"), a number ("delay count more than 2"). Not the things themselves, not names, not dates, not the breakdown. Write a status name only when the user's words mean exactly that status; otherwise keep their meaning in plain words. said: the user's own words for this condition, copied from the question as written (typos and all). negated: true when the user excludes it ("not", "except", "without").
 - names: real people, project codes, websites, POCs or annotations written in the question, copied as written. as: how a person relates ("developer", "TL", "manager", "QA person", "reports to", "posted by", "assigned by"; empty if not said). Roles alone ("QA", "the TL", "developers") are conditions, not names.
 - time: period as one token (${PERIOD_HELP}) for one span of time ("last month", "in October 2026" = 2026-10, "this week"), or from/to as YYYY-MM-DD for "between A and B"; which: the date it applies to only if the question names it (created, completed, target/due, assigned, reopened, posted); perEach only to split the count into one row per day / week / month / year ("month by month", "per week", "daily", "monthly trend"). A single month is a period, never perEach.
 - breakdownBy: what to break down by, in plain words ("developer", "TL", "status", "region"). "who" means the person doing the work, usually "developer".
@@ -96,18 +97,18 @@ FIELDS
 Leave out everything the question does not say.
 
 EXAMPLES
-how many tasks are currently in qa -> {"kind":"data","summary":"count domains that are currently in QA","action":"count","things":"domains","conditions":[{"meaning":"currently in QA"}],"followUp":"new"}
-list me the tasks which are in qa running -> {"kind":"data","summary":"list tasks whose status is QA Running","action":"list","things":"tasks","conditions":[{"meaning":"status QA Running"}],"followUp":"new"}
-how many qa has been submited -> {"kind":"data","summary":"count domains submitted for QA","action":"count","things":"domains","conditions":[{"meaning":"submitted for QA"}],"followUp":"new"}
-domains currently in delay that are assigned to QA -> {"kind":"data","summary":"count domains currently delayed that have a QA person assigned","action":"count","things":"domains","conditions":[{"meaning":"currently delayed"},{"meaning":"assigned to a QA person"}],"followUp":"new"}
-terminated R&D domains of Rahul Shah per status -> {"kind":"data","summary":"count terminated R&D-work domains of developer Rahul Shah per status","action":"breakdown","things":"domains","conditions":[{"meaning":"terminated"},{"meaning":"R&D work"}],"names":[{"kind":"person","text":"Rahul Shah","as":"developer"}],"breakdownBy":["status"],"followUp":"new"}
-who has the least KPI submitted domains last month -> {"kind":"data","summary":"developers with the fewest KPI submitted domains last month","action":"breakdown","things":"domains","conditions":[{"meaning":"KPI submitted"}],"time":{"period":"last_month"},"breakdownBy":["developer"],"ranking":{"order":"least","top":10},"followUp":"new"}
-how many developers are there -> {"kind":"data","summary":"count people with role Developer","action":"count","things":"people","conditions":[{"meaning":"role Developer"}],"followUp":"new"}
-how many POC tasks are there -> {"kind":"data","summary":"count tasks whose task type is POC","action":"count","things":"tasks","conditions":[{"meaning":"task type POC"}],"followUp":"new"}
+how many tasks are currently in qa -> {"kind":"data","summary":"count domains that are currently in QA","action":"count","things":"domains","conditions":[{"meaning":"currently in QA","said":"currently in qa"}],"followUp":"new"}
+list me the tasks which are in qa running -> {"kind":"data","summary":"list tasks whose status is QA Running","action":"list","things":"tasks","conditions":[{"meaning":"status QA Running","said":"in qa running"}],"followUp":"new"}
+how many qa has been submited -> {"kind":"data","summary":"count domains submitted for QA","action":"count","things":"domains","conditions":[{"meaning":"submitted for QA","said":"qa has been submited"}],"followUp":"new"}
+domains currently in delay that are assigned to QA -> {"kind":"data","summary":"count domains currently delayed that have a QA person assigned","action":"count","things":"domains","conditions":[{"meaning":"currently delayed","said":"currently in delay"},{"meaning":"assigned to a QA person","said":"assigned to QA"}],"followUp":"new"}
+terminated R&D domains of Rahul Shah per status -> {"kind":"data","summary":"count terminated R&D-work domains of developer Rahul Shah per status","action":"breakdown","things":"domains","conditions":[{"meaning":"terminated","said":"terminated"},{"meaning":"R&D work","said":"R&D"}],"names":[{"kind":"person","text":"Rahul Shah","as":"developer"}],"breakdownBy":["status"],"followUp":"new"}
+who has the least KPI submitted domains last month -> {"kind":"data","summary":"developers with the fewest KPI submitted domains last month","action":"breakdown","things":"domains","conditions":[{"meaning":"KPI submitted","said":"KPI submitted"}],"time":{"period":"last_month"},"breakdownBy":["developer"],"ranking":{"order":"least","top":10},"followUp":"new"}
+how many developers are there -> {"kind":"data","summary":"count people with role Developer","action":"count","things":"people","conditions":[{"meaning":"role Developer","said":"developers"}],"followUp":"new"}
+how many POC tasks are there -> {"kind":"data","summary":"count tasks whose task type is POC","action":"count","things":"tasks","conditions":[{"meaning":"task type POC","said":"POC tasks"}],"followUp":"new"}
 how many tasks were created last month -> {"kind":"data","summary":"count tasks created last month","action":"count","things":"tasks","time":{"period":"last_month","which":"created"},"followUp":"new"}
 status wise domains assigned in October 2026 -> {"kind":"data","summary":"count domains assigned in October 2026 per status","action":"breakdown","things":"domains","time":{"period":"2026-10","which":"assigned"},"breakdownBy":["status"],"followUp":"new"}
 tasks created month by month -> {"kind":"data","summary":"count tasks created per month","action":"breakdown","things":"tasks","time":{"which":"created","perEach":"month"},"followUp":"new"}
-how many websites has Rahul Shah finished late -> {"kind":"data","summary":"count domains developer Rahul Shah submitted late","action":"count","things":"domains","conditions":[{"meaning":"submitted late"}],"names":[{"kind":"person","text":"Rahul Shah","as":"developer"}],"followUp":"new"}
+how many websites has Rahul Shah finished late -> {"kind":"data","summary":"count domains developer Rahul Shah submitted late","action":"count","things":"domains","conditions":[{"meaning":"submitted late","said":"finished late"}],"names":[{"kind":"person","text":"Rahul Shah","as":"developer"}],"followUp":"new"}
 which developer has the most domains -> {"kind":"data","summary":"the developer with the most domains","action":"breakdown","things":"domains","breakdownBy":["developer"],"ranking":{"order":"most","top":1},"followUp":"new"}
 list all domains of RD-652 -> {"kind":"data","summary":"list the domains of task RD-652","action":"list","things":"domains","names":[{"kind":"project","text":"RD-652"}],"followUp":"new"}
 what is the target date of RD-655 -> {"kind":"details","summary":"details of task RD-655","action":"count","names":[{"kind":"project","text":"RD-655"}],"followUp":"new"}
@@ -118,21 +119,29 @@ which developers are working on OPS-275 -> {"kind":"details","summary":"details 
 Today is ${today}.`;
 }
 
-export interface ReadInput { question: string; previous?: { question: string; form: Form } | undefined }
+export interface ReadInput {
+  question: string;
+  previous?: { question: string; form: Form } | undefined;
+  /** Solved questions close to this one (examples.ts), shown before the question. */
+  examples?: readonly Similar[] | undefined;
+}
 
 export function readUserPrompt(input: ReadInput): string {
   const lines: string[] = [];
+  const ex = examplesBlock(input.examples ?? []);
+  if (ex.length) lines.push(...ex, 'Write the reading so the same can be found again: one condition per rule or filter those answers needed.', '');
   if (input.previous) lines.push(`Previous question: ${input.previous.question}`, `What it counted: ${JSON.stringify(compactForm(input.previous.form))}`);
   lines.push(`Question: ${input.question}`);
   return lines.join('\n');
 }
 
 export async function read(cfg: Config, input: ReadInput, signal?: AbortSignal, onCall?: OnCall): Promise<Reading> {
+  const call = cfg.readModel ? { model: cfg.readModel } : {};
   const messages: Message[] = [
     { role: 'system', content: readSystemPrompt(new Date().toISOString().slice(0, 10)) },
     { role: 'user', content: readUserPrompt(input) },
   ];
-  const raw = await chatJson(cfg, messages, readingJsonSchema(), signal, onCall, 'read');
+  const raw = await chatJson(cfg, messages, readingJsonSchema(), signal, onCall, 'read', call);
   const parsed = ReadingSchema.safeParse(raw);
   if (!parsed.success) throw new Error(`The model's reading did not match the schema: ${parsed.error.message.slice(0, 300)}`);
   return cleanReading(parsed.data);

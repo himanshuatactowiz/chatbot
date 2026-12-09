@@ -23,7 +23,7 @@ const QA_ROUND_STAGES: Document[] = [
 
 export const REPORT_METRICS: Metric[] = [
   {
-    collection: 'qadatas', id: 'qa_rounds', label: 'QA dashboard rounds', unit: 'QA rounds', defaultDate: 'submitted',
+    collection: 'qadatas', id: 'qa_rounds', base: true, label: 'QA dashboard rounds', unit: 'QA rounds', defaultDate: 'submitted',
     aliases: ['qa pass rate', 'pass rate', 'qa rounds', 'qa performance', 'qa person', 'per qa person', 'qa reviewer', 'reviewed by', 'qa people performance', 'rounds passed', 'qa total', 'qa dashboard', 'qa dashboard total', 'qa rounds total', 'qa skipped rounds'],
     description: 'QA dashboard rows: one per QA round linked to a domain (archived rounds of completed domains and Terminated domains without a verdict left out). A round counts as passed when its result is QA Pass (the current round passes when the domain is QA Pass, submitted or ReviewPending). Pass rate = passed / rounds.',
     source: 'backend/controllers/qaController.js getQAStats',
@@ -41,7 +41,7 @@ export const REPORT_METRICS: Metric[] = [
     },
   },
   {
-    collection: 'qadatas', id: 'qa_records', label: 'QA records', unit: 'QA records', defaultDate: 'submitted',
+    collection: 'qadatas', id: 'qa_records', base: true, label: 'QA records', unit: 'QA records', defaultDate: 'submitted',
     aliases: ['qa records', 'qa reviews', 'qa entries', 'qa records failed', 'qa outcome'],
     description: 'Every stored QA record (one per review), by its QA outcome. For the QA dashboard numbers use QA dashboard rounds.',
     source: 'qadatas collection',
@@ -89,7 +89,7 @@ export const REPORT_METRICS: Metric[] = [
     extraDims: { kpiCategory: { label: 'KPI category', path: 'kpiCategory', kind: 'enum', values: ['R&D', 'POC', 'Feasibility'] } },
   },
   {
-    collection: 'qadatas', id: 'qa_errors', label: 'QA errors', unit: 'QA errors', defaultDate: 'submitted',
+    collection: 'qadatas', id: 'qa_errors', base: true, label: 'QA errors', unit: 'QA errors', defaultDate: 'submitted',
     aliases: ['qa errors', 'qa defects', 'qa issues', 'errors by type', 'dev status of qa errors', 'unresolved qa errors'],
     description: 'Individual QA errors logged on QA records (unwound from qadatas.qaErrors).',
     source: 'backend/models/qaModal.js qaErrors',
@@ -108,7 +108,7 @@ export const REPORT_METRICS: Metric[] = [
     },
   },
   {
-    collection: 'qadatas', id: 'qa_doubts', label: 'QA doubts', unit: 'QA doubts', defaultDate: 'submitted',
+    collection: 'qadatas', id: 'qa_doubts', base: true, label: 'QA doubts', unit: 'QA doubts', defaultDate: 'submitted',
     aliases: ['qa doubts', 'doubts raised by qa', 'pending qa doubts'],
     description: 'Individual QA doubts logged on QA records (unwound from qadatas.qaDoubts).',
     source: 'backend/models/qaModal.js qaDoubts',
@@ -124,7 +124,7 @@ export const REPORT_METRICS: Metric[] = [
     },
   },
   {
-    collection: 'qadatas', id: 'qa_time_logs', label: 'QA time logs', unit: 'QA sessions', defaultDate: 'submitted',
+    collection: 'qadatas', id: 'qa_time_logs', base: true, label: 'QA time logs', unit: 'QA sessions', defaultDate: 'submitted',
     aliases: ['qa time', 'qa hours', 'qa duration', 'time spent in qa', 'qa time logs'],
     description: 'QA review sessions logged on QA records (unwound from qadatas.timeLogs), with total hours.',
     source: 'backend/models/qaModal.js timeLogs / qaKpiController.js',

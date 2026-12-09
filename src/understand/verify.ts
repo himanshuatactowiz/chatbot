@@ -7,11 +7,14 @@
  *    to fix; a person's field the metric lacks falls back to the item's next person field the metric has.
  *  - list or count, grouping, ranking, the measure and the period come from the reading, not from the model's choice.
  *  - A follow-up that changes the previous question starts from the previous form; one that lists it reuses it.
+ *  - When no item is a metric, the metric is the base metric of what the question counts (All domains, Tasks…) if the
+ *    model chose another metric of the same rows that adds a rule nobody stated: when every condition became a filter
+ *    or the period's date, or when the question has no condition and that metric is no closer to the question.
  */
 import { datesOf, dimsOf, getMetric } from '../metrics/catalog.js';
 import type { Dimension } from '../metrics/types.js';
 import { emptyForm, type Form } from './form.js';
-import type { Candidate, Item, Matched } from './match.js';
+import { baseFor, type Candidate, type Item, type Matched } from './match.js';
 import { rangePeriod, resolvePeriod } from './periods.js';
 import type { Reading } from './read.js';
 import { chosenCandidate, decidable, NONE, type Choice, type Decision } from './understand.js';
@@ -72,6 +75,27 @@ function filterFor(x: FilterDecision, dims: Record<string, Dimension>, metricId:
   return { field, value, op };
 }
 
+/**
+ * The base metric to use instead of the model's metric, when no item chose a metric: the model's metric counts the
+ * same rows as the base (same unit, no measures of its own) but adds a rule, and nothing in the question states it.
+ */
+export function baseMetric(chosen: string, filters: FilterDecision[], dateItems: number, matched: Matched): { id: string; why: string } | undefined {
+  const baseId = baseFor(matched);
+  const base = baseId ? getMetric(baseId) : undefined;
+  if (!base || chosen === base.id) return undefined;
+  const model = getMetric(chosen);
+  if (model && (model.unit !== base.unit || model.measures?.length || model.rate)) return undefined;
+  const dims = dimsOf(base);
+  if (!filters.every((x) => dims[x.cand.entry.id] || x.item.nameKind === 'person')) return undefined;
+  const ruled = filters.filter((x) => x.item.source === 'condition').length + dateItems + (matched.absorbed?.length ?? 0);
+  const conditions = matched.items.filter((i) => i.source === 'condition').length + (matched.absorbed?.length ?? 0);
+  if (!model) return { id: base.id, why: `no metric chosen: used ${base.id}, the base metric of ${base.unit}` };
+  if (ruled > 0) return { id: base.id, why: `metric ${chosen} replaced by ${base.id}: every condition is a filter or the date, none is ${model.label}` };
+  const score = (id: string): number => matched.summaryScores?.[id] ?? 0;
+  if (!conditions && matched.summaryScores && score(chosen) <= score(base.id)) return { id: base.id, why: `metric ${chosen} replaced by ${base.id}: the question names no rule and ${chosen} is no closer to it` };
+  return undefined;
+}
+
 export function buildForm(choice: Choice, reading: Reading, matched: Matched, previous?: Form): Verified {
   const fixes: string[] = [];
   const changing = reading.followUp === 'change_previous' && previous?.intent === 'metric';
@@ -109,6 +133,10 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     f.metric = itemMetric;
   } else if (choice.metric) {
     f.metric = choice.metric;
+  }
+  if (!itemMetric && !changing) {
+    const base = baseMetric(f.metric, filterDecisions, dateItems.length, matched);
+    if (base) { fixes.push(base.why); f.metric = base.id; }
   }
   const metric = getMetric(f.metric);
   if (!metric) return { form: f, fixes, problem: problems[0] ?? 'no metric was chosen: choose one from METRICS.' };

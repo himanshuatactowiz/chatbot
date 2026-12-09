@@ -22,16 +22,26 @@ closest options (and is logged to `data/unanswered.jsonl`), never a guess.
 
 ```
 question
-  -> read             model: kind, count/list/breakdown, things, conditions, names,   src/understand/read.ts
-                      period, breakdown, ranking, follow-up (no catalog in the prompt)
+  -> examples         code: the most similar solved questions (tuned test cases and   src/understand/examples.ts
+                      config/examples.json), by embedding; shown to read and pick
+  -> read             model: kind, count/list/breakdown, things, conditions (each     src/understand/read.ts
+                      with the user's own words), names, period, breakdown, ranking,
+                      follow-up (no catalog in the prompt)
   -> match            code: each condition / name / breakdown -> closest metrics,     src/understand/match.ts
-                      field values, fields and dates by meaning (embeddings, no word
-                      lists); only entries of metrics that count the question's
-                      "things" (coverMargin, unitMargin in config/model.json)
+                      field values, fields and dates by meaning (embeddings of the
+                      reading's phrase and of the user's words, the closer one wins,
+                      plus a little BM25 word overlap); only entries of metrics that
+                      count the question's "things" (coverMargin, unitMargin,
+                      lexicalWeight in config/model.json)
   -> pick             model: one required decision per item, from that item's own     src/understand/understand.ts
-                      candidates or "none" (then the bot asks), and the metric
+                      candidates or "none" (then the bot asks), and the metric; each
+                      metric shown with its rule and how it differs from look-alikes
+                      (src/metrics/distinct.ts); optionally several picks, and when
+                      they disagree the bot asks which was meant (consensus.ts)
   -> verify           code: decisions -> form; list, grouping, ranking and period     src/understand/verify.ts
-                      set from the reading; a form that fails the checks is asked about
+                      set from the reading; with no item naming a metric, the base
+                      metric of what is counted (All domains, Tasks, People…) unless
+                      the question states a rule; a failing form is asked about
   -> check            form vs catalog; names/values resolved in the database          src/understand/check.ts
   -> route
        metric         build pipeline -> MongoDB -> template answer                     src/metrics/build.ts, run.ts
@@ -65,11 +75,23 @@ differ from the dashboard's, the two read different copies of the data and no ru
 Settings: `config/model.json` (re-read on every question): `chatModel`, `embedModel`, `numCtx`, `think`,
 `formMaxTokens`, … A larger model (e.g. `qwen3:32b`) is a one-line change.
 
+Understanding settings (all optional; defaults in `src/config.ts`):
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `examplesK`, `exampleMinScore` | 4, 0.62 | solved questions shown as examples, and how similar they must be (0 = none) |
+| `lexicalWeight` | 0.08 | weight of word overlap (BM25, 0..1) added to embedding similarity (0 = embeddings only) |
+| `pickSamples`, `sampleTemperature`, `agreement` | 1, 0.7, majority | pick N times; extra picks are sampled; disagreement asks the user (`unanimous`: any disagreement asks) |
+| `pickThink`, `thinkMaxTokens` | false, 3000 | thinking for the pick step only |
+| `readModel`, `pickModel` | "" | a different model for one step (empty = `chatModel`) |
+
 ## Adding a question type
 
 1. Add a metric to `src/metrics/domains.ts`, `tasks.ts` or `reports.ts`: id, label, aliases, description, source,
    stages (and measures for report-style metrics). Label, aliases and description are the text that is embedded to
-   find it by meaning: describe it the way people ask for it.
+   find it by meaning: describe it the way people ask for it. If it sounds like another metric, add a note to
+   `src/metrics/distinct.ts` saying how they differ (shown to the model, never embedded). A metric that counts every
+   row of a new unit with no rule of its own gets `base: true`.
 2. Add its plain-MongoDB truth to `tests/metrics.test.ts`.
 3. Add example questions with their expected form and answer to `tests/cases.json`.
 4. Run the tests below, then `npx tsx scripts/metrics-table.ts` and paste the table into this README.
@@ -86,9 +108,23 @@ collection.
 | `npm run test:forms` | Ollama + MongoDB | understanding (read + match + pick): the form for every case vs the expected form (tuned and held-out sets reported separately) |
 | `npm run test:golden` | Ollama + MongoDB | end to end: the whole bot's answer vs the expectation (tuned and held-out sets reported separately) |
 
-When `test:forms` shows a new kind of mistake, look at the reading in the report first: a wrong reading is fixed in
-the read prompt (`src/understand/read.ts`), a right reading with wrong candidates in the metric's label, aliases or
-description, a wrong pick from right candidates in the pick prompt (`src/understand/understand.ts`).
+`test:forms` says which step each miss comes from (`stage` in the report), and two rates: **metric offered** (the
+expected metric was among what the pick could choose: read + match) and **picked when offered** (the pick). Fix where
+it breaks:
+
+- `read`: the reading was wrong (kind, list/count, grouping, period). Add the question with its right form as an
+  example (a tuned case in `tests/cases.json`, or `config/examples.json` for one from the chat logs) before touching the
+  read prompt.
+- `retrieval`: the right metric or filter was never offered: the metric's label, aliases or description.
+- `pick`: offered but not chosen: a note in `src/metrics/distinct.ts`, or an example.
+
+Silent wrong is the number that matters most: a wrong number stated with confidence. Rates come with a 95% interval;
+with ~100 cases a change of a few cases is noise. To see what a change fixed and broke, case by case:
+`npx tsx scripts/compare-forms.ts logs/forms/<before>.json logs/forms/<after>.json`.
+
+The example bank is the tuned cases, so `test:forms` never shows a case its own question (leave-one-out). The
+paraphrase bucket is never an example; it is the more honest number. Held-out cases (split `heldout`) are never
+examples either: write new ones there, before tuning, to measure the bot on questions nobody tuned for.
 
 All cases live in one file, `tests/cases.json` (QA sheets, dashboard cards, live-log mistakes, core questions; `group` says which). Each has the
 question, a plain-MongoDB expectation and the expected form; see `tests/cases.ts`.
@@ -200,7 +236,8 @@ business rules some screens use are ordinary computed filters (`src/metrics/rule
 src/
   main.ts  ask.ts  answer.ts  records.ts  refs.ts  repl.ts  config.ts  db.ts  llm.ts
   metrics/     types, rules, dimensions, catalog, domains, tasks, reports, build (pure), run
-  understand/  read (step 1), match (step 2), understand (step 3: pick), verify (step 4), form, check, hints, periods
+  understand/  examples (few-shot bank), read (step 1), match (step 2), understand (step 3: pick), consensus (agreement of
+               several picks), verify (step 4), form, check, hints, periods
   rag/         document-search index (build, sync, search)
   server/      HTTP + SSE server, sessions (follow-ups keep the last form), chat logs
 public/        the chat page (plain JS, no build)

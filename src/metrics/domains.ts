@@ -35,7 +35,7 @@ const bothDates = (cmp: '$gt' | '$lte'): Document => ({ $and: [{ $eq: [{ $type: 
 
 export const DOMAIN_METRICS: Metric[] = [
   {
-    ...base, id: 'total', label: 'All domains',
+    ...base, id: 'total', base: true, label: 'All domains',
     aliases: ['total', 'all domains', 'total domains', 'all websites', 'dashboard total', 'per status', 'status wise'],
     description: 'Every domain of an existing task (the dashboard Total card).',
     source: `${STATS}: total`,
@@ -197,7 +197,7 @@ export const DOMAIN_METRICS: Metric[] = [
     measures: [{ id: 'totalRejections', label: 'Total rejections', kind: 'sum', expr: '$rejectDomainCount' }],
   },
   {
-    ...base, id: 'developer_work_time', label: 'Developer work sessions', defaultDate: 'developerAssigned', unit: 'work sessions',
+    ...base, id: 'developer_work_time', base: true, label: 'Developer work sessions', defaultDate: 'developerAssigned', unit: 'work sessions',
     aliases: ['developer work time', 'work timer', 'hours logged', 'time spent by developers', 'dev work hours'],
     description: 'Per-developer work timer entries on domains (running, paused, or done), with total logged hours.',
     source: 'backend/models/Domain.js developerWork',

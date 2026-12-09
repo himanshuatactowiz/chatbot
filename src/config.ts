@@ -28,6 +28,29 @@ export const ConfigSchema = z.object({
   /** Understanding: metrics whose unit is this far below the best match of what the question counts count other things. */
   unitMargin: z.number().min(0).max(1).default(0.1),
   maxContextChars: z.number().int().min(1000).max(50000).default(6000),
+  /**
+   * Understanding: weight of word overlap (BM25 over the same catalog text, scaled to 0..1 per query) added to the
+   * embedding similarity of each candidate. 0 = embeddings only. Catches what the user names literally ("operations").
+   */
+  lexicalWeight: z.number().min(0).max(1).default(0.08),
+  /** Understanding: solved questions shown to the model as examples (read and pick), most similar first. 0 = none. */
+  examplesK: z.number().int().min(0).max(12).default(4),
+  /** Understanding: an example is shown only when its question is at least this similar (cosine) to the user's. */
+  exampleMinScore: z.number().min(0).max(1).default(0.62),
+  /**
+   * Understanding: how many times the model picks. 1 = once, at temperature 0. More: the extra picks are sampled at
+   * sampleTemperature; when they disagree on the metric or filters the bot asks which was meant instead of guessing.
+   */
+  pickSamples: z.number().int().min(1).max(7).default(1),
+  sampleTemperature: z.number().min(0).max(2).default(0.7),
+  /** Understanding: "majority" answers when most picks agree; "unanimous" asks unless every pick agrees. */
+  agreement: z.enum(['majority', 'unanimous']).default('majority'),
+  /** Thinking for the pick step only (models that have it), with its own token budget. Off by default: it is slower. */
+  pickThink: z.boolean().default(false),
+  thinkMaxTokens: z.number().int().min(256).max(16384).default(3000),
+  /** Optional different model for the read or the pick step (empty = chatModel). */
+  readModel: z.string().default(''),
+  pickModel: z.string().default(''),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;

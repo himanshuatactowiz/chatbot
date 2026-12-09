@@ -23,9 +23,11 @@ import type { StoredDoc } from './types.js';
 import { checkForm, FormProblem, type MetricQuery, type ResolvedFilter } from './understand/check.js';
 import { emptyForm, type Form } from './understand/form.js';
 import { findHints, type Hints } from './understand/hints.js';
-import { matcherFor, unmatched, type Matched } from './understand/match.js';
+import { agree } from './understand/consensus.js';
+import { exampleBankFor, type Example, type Similar } from './understand/examples.js';
+import { baseFor, matcherFor, unmatched, type Matched } from './understand/match.js';
 import { read, type Reading } from './understand/read.js';
-import { pick, type Choice, type PickInput } from './understand/understand.js';
+import { pickMany, type Choice, type PickInput } from './understand/understand.js';
 import { buildForm, listPrevious, recordsForm } from './understand/verify.js';
 
 export interface Context { db: Db; refs: Refs; docs: () => readonly StoredDoc[] }
@@ -196,9 +198,19 @@ export interface Understood {
   /** The candidates code found (step 2) and the model's choice on each attempt (step 3), for logs. */
   matched?: Matched | undefined;
   choices: Choice[];
+  /** The solved questions shown to the model as examples. */
+  examples: Similar[];
+  /** How many picks gave the form that was used, of how many (pickSamples). */
+  votes?: [number, number] | undefined;
 }
 
-export interface UnderstandOptions { previous?: Previous | undefined; signal?: AbortSignal | undefined; onStatus?: ((text: string) => void) | undefined }
+export interface UnderstandOptions {
+  previous?: Previous | undefined;
+  signal?: AbortSignal | undefined;
+  onStatus?: ((text: string) => void) | undefined;
+  /** Examples not to show (tests/forms.ts leaves out the case under test). */
+  skipExample?: ((e: Example) => boolean) | undefined;
+}
 
 /** Labels of the closest catalog entries, for "Which of these do you mean?". */
 function closest(m: Matched, items = m.items): string[] {
@@ -222,11 +234,16 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   const onCall = (t: CallTiming): void => { calls.push(t); };
   const choices: Choice[] = [];
   let matched: Matched | undefined;
+  let votes: [number, number] | undefined;
   opts.onStatus?.('understanding the question…');
-  const reading = await read(cfg, { question, previous: opts.previous }, opts.signal, onCall);
+  // Solved questions like this one, shown to the model (a failure to find them never stops the answer).
+  const examples = cfg.examplesK
+    ? await exampleBankFor(cfg).similar(question, cfg.examplesK, cfg.exampleMinScore, opts.skipExample).catch(() => [])
+    : [];
+  const reading = await read(cfg, { question, previous: opts.previous, examples }, opts.signal, onCall);
   let form: Form = emptyForm('unsupported');
   const result = (outcome: Understood['outcome'], extra: { query?: MetricQuery | undefined; answer?: Answer } = {}): Understood =>
-    ({ form, reading, hints, outcome, attempts: calls.length, problems, fixes, calls, matched, choices, ...extra });
+    ({ form, reading, hints, outcome, attempts: calls.length, problems, fixes, calls, matched, choices, examples, votes, ...extra });
   const checked = async (): Promise<Understood> => {
     try {
       return result('ok', { query: await checkFilled(ctx, form, groundText, hints) });
@@ -250,7 +267,7 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   if (reading.kind === 'search') { form = emptyForm('search'); return checked(); }
   if (reading.kind === 'other') { form = emptyForm('unsupported'); return checked(); }
 
-  matched = await matcherFor(cfg).match(reading, { coverMargin: cfg.coverMargin, unitMargin: cfg.unitMargin });
+  matched = await matcherFor(cfg).match(reading, { coverMargin: cfg.coverMargin, unitMargin: cfg.unitMargin, lexicalWeight: cfg.lexicalWeight });
   const lost = unmatched(matched, cfg.minScore);
   if (lost.length) {
     const options = closest(matched, lost);
@@ -260,14 +277,22 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   }
 
   opts.onStatus?.('choosing what to count…');
-  const input: PickInput = { question, reading, matched, previous: opts.previous };
+  const input: PickInput = { question, reading, matched, previous: opts.previous, examples };
   const found = matched;
-  const choice = await pick(cfg, input, opts.signal, onCall);
-  choices.push(choice);
+  const picked = await pickMany(cfg, input, cfg.pickSamples, opts.signal, onCall, baseFor(found));
+  choices.push(...picked);
   // No repair call: in the 2026-12-04 eval a second pick fixed 3 of 12 forms and turned 5 into a wrong answer. A form
-  // that fails the checks is asked about instead.
+  // that fails the checks is asked about instead. Several picks that disagree are asked about too (consensus.ts).
   try {
-    const v = buildForm(choice, reading, found, opts.previous?.form);
+    const agreed = agree(picked, (c) => buildForm(c, reading, found, opts.previous?.form), cfg.agreement);
+    votes = agreed.votes;
+    if (agreed.ask) {
+      logUnanswered(question, agreed.verified.form);
+      problems.push(`the picks disagreed (${agreed.votes[0]} of ${agreed.votes[1]} agree)`);
+      return result('clarify', { answer: clarifyAnswer('I can read that in more than one way. Which do you mean?', agreed.ask) });
+    }
+    if (agreed.votes[0] < agreed.votes[1]) fixes.push(`${agreed.votes[0]} of ${agreed.votes[1]} picks agreed on this form`);
+    const v = agreed.verified;
     fixes.push(...v.fixes);
     form = v.form;
     // The model says nothing it was offered means an item: ask, as when nothing came close.

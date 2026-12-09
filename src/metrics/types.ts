@@ -90,6 +90,16 @@ export interface Metric {
   extraDims?: Record<string, Dimension>;
   /** What one row is called in answers ("domains", "tasks", "QA rounds"...). */
   unit: string;
+  /**
+   * Every row of its unit, with no rule of its own (All domains, Tasks, People…): at most one per unit. When the
+   * question's conditions all became filters (or the period's date), this is the metric they apply to (verify.ts).
+   */
+  base?: boolean;
+  /**
+   * How it differs from the metrics closest to it ("not the QA verdict: that is QA Reject"). Shown to the model when it
+   * chooses, never embedded: text about the other metric would pull this one closer to it in the matching.
+   */
+  distinct?: string;
   /** Another count shown beside a count answer. */
   companion?: Companion;
 }

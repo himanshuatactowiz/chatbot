@@ -7,8 +7,10 @@
  */
 import { z } from 'zod';
 import type { Config } from '../config.js';
-import { chatJson, type Message, type OnCall } from '../llm.js';
+import { chatJson, type CallOptions, type Message, type OnCall } from '../llm.js';
 import { getMetric } from '../metrics/catalog.js';
+import type { Metric } from '../metrics/types.js';
+import { examplesBlock, type Similar } from './examples.js';
 import { compactForm, FILTER_OPS, type Form } from './form.js';
 import type { Candidate, Entry, Item, Matched } from './match.js';
 import type { Reading } from './read.js';
@@ -36,6 +38,8 @@ export interface PickInput {
   reading: Reading;
   matched: Matched;
   previous?: { question: string; form: Form } | undefined;
+  /** Solved questions close to this one (examples.ts). */
+  examples?: readonly Similar[] | undefined;
 }
 
 /** The key a candidate is chosen by: "metric:on_hold", "status=QA Running", "field:region", "date:created". */
@@ -107,32 +111,40 @@ op is "eq" unless the item needs another one (an item marked NOT is handled by c
 
 Then "metric", the metric that counts:
 - if an item chose "metric:<id>", the same id;
-- else the metric from METRICS that counts the things the question counts (all domains, tasks, people, QA rounds…), so the item filters can apply to it. A metric that counts other things (POCs, escalations…) is wrong even if its name is close.`;
+- else the metric from METRICS that counts the things the question counts (all domains, tasks, people, QA rounds…), so the item filters can apply to it. A metric that counts other things (POCs, escalations…) is wrong even if its name is close. A metric marked BASE counts every row with no rule of its own: it is the one to use when no item is a metric and the question names no rule of its own.
+
+Each metric comes with what it counts and how it differs from the ones that sound alike: choose by what it counts, not by a shared word.`;
 }
+
+const short = (s: string, n = 150): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** A metric as the model sees it: label, what it counts, and how it differs from the ones that sound alike. */
+const metricText = (m: Metric): string => `${m.label}${m.base ? ', BASE' : ''}: ${short(m.description, 140)}${m.distinct ? ` ${m.distinct}` : ''}`;
 
 const cand = (c: Candidate): string => {
   const e = c.entry;
   const key = candidateKey(e);
-  if (e.kind === 'metric') return `${key} (${e.label})`;
+  if (e.kind === 'metric') { const m = getMetric(e.id); return `${key} (${m ? metricText(m) : e.label})`; }
   if (e.kind === 'value' || e.kind === 'date') return `${key} (${e.label})`;
   return `${key} (${e.label}${e.dimKind ? `, ${e.dimKind}` : ''})`;
 };
 
 const itemLine = (i: Item): string =>
-  `${i.n}. "${i.text}"${i.negated ? ' NOT' : ''}${i.nameKind ? ` [${i.nameKind}]` : ''}\n${i.candidates.map((c) => `   - ${cand(c)}`).join('\n')}\n   - none`;
+  `${i.n}. "${i.text}"${i.said ? ` (user's words: "${i.said}")` : ''}${i.negated ? ' NOT' : ''}${i.nameKind ? ` [${i.nameKind}]` : ''}\n${i.candidates.map((c) => `   - ${cand(c)}`).join('\n')}\n   - none`;
 
-const short = (s: string, n = 150): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-
-export function pickUserPrompt(input: PickInput): string {
+export function pickUserPrompt(input: PickInput & { extraMetrics?: string[] }): string {
   const r = input.reading;
-  const lines: string[] = [`Question: ${input.question}`, `Summary: ${r.summary || input.question}${r.things ? ` (counts: ${r.things})` : ''}`];
+  const lines: string[] = [];
+  const ex = examplesBlock(input.examples ?? []);
+  if (ex.length) lines.push(...ex, '');
+  lines.push(`Question: ${input.question}`, `Summary: ${r.summary || input.question}${r.things ? ` (counts: ${r.things})` : ''}`);
   if (r.followUp === 'change_previous' && input.previous) {
     lines.push(`This changes the previous question "${input.previous.question}", counted as ${JSON.stringify(compactForm(input.previous.form))}. Keep its metric unless the question asks for another one ("" keeps it); its filters are kept by code, so only decide the items below.`);
   }
   lines.push('METRICS');
-  for (const id of metricChoices(input)) {
+  for (const id of [...new Set([...metricChoices(input), ...(input.extraMetrics ?? [])])]) {
     const m = getMetric(id);
-    if (m) lines.push(`- ${m.id} (counts ${m.unit}): ${m.label}. ${short(m.description)}`);
+    if (m) lines.push(`- ${m.id} (counts ${m.unit}): ${metricText(m)}`);
   }
   const items = decidable(input.matched);
   lines.push('ITEMS');
@@ -140,14 +152,33 @@ export function pickUserPrompt(input: PickInput): string {
   return lines.join('\n');
 }
 
-export async function pick(cfg: Config, input: PickInput, signal?: AbortSignal, onCall?: OnCall): Promise<Choice> {
+/** The metric ids the pick may choose, with the base metric of what the question counts added (understand + verify). */
+export function pickMetrics(input: PickInput, base: string | undefined): string[] {
+  const ids = metricChoices(input);
+  return base && !ids.includes(base) ? [...ids, base] : ids;
+}
+
+export async function pick(cfg: Config, input: PickInput, signal?: AbortSignal, onCall?: OnCall, call: CallOptions = {}, base?: string): Promise<Choice> {
   const messages: Message[] = [
     { role: 'system', content: pickSystemPrompt() },
-    { role: 'user', content: pickUserPrompt(input) },
+    { role: 'user', content: pickUserPrompt({ ...input, extraMetrics: base ? [base] : [] }) },
   ];
-  const schema = pickJsonSchema(metricChoices(input), decidable(input.matched));
-  const raw = await chatJson(cfg, messages, schema, signal, onCall, 'pick');
+  const schema = pickJsonSchema(pickMetrics(input, base), decidable(input.matched));
+  const options: CallOptions = { ...(cfg.pickModel ? { model: cfg.pickModel } : {}), ...(cfg.pickThink ? { think: true } : {}), ...call };
+  const raw = await chatJson(cfg, messages, schema, signal, onCall, 'pick', options);
   const parsed = PickSchema.safeParse(raw);
   if (!parsed.success) throw new Error(`The model's choice did not match the schema: ${parsed.error.message.slice(0, 300)}`);
   return parsed.data;
+}
+
+/**
+ * The pick made `n` times: the first at temperature 0 (the answer when they agree), the rest sampled. Their agreement
+ * says how sure the model is (ask.ts asks the user when they disagree). Sampled picks that fail are left out.
+ */
+export async function pickMany(cfg: Config, input: PickInput, n: number, signal?: AbortSignal, onCall?: OnCall, base?: string): Promise<Choice[]> {
+  const first = await pick(cfg, input, signal, onCall, {}, base);
+  if (n <= 1) return [first];
+  const rest = await Promise.allSettled(Array.from({ length: n - 1 }, (_, i) =>
+    pick(cfg, input, signal, onCall, { temperature: cfg.sampleTemperature, seed: 1000 + i }, base)));
+  return [first, ...rest.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))];
 }

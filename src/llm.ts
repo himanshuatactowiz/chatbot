@@ -16,15 +16,18 @@ export interface CallTiming { stage: string; promptTokens: number; promptMs: num
 
 const ms = (ns: number | undefined): number => Math.round((ns ?? 0) / 1e6);
 
-function body(cfg: Config, messages: Message[], extra: { format?: unknown; stream: boolean; numPredict: number }): string {
+/** Per-call overrides of the configured model settings. */
+export interface CallOptions { model?: string; temperature?: number; think?: boolean; numPredict?: number; seed?: number }
+
+function body(cfg: Config, messages: Message[], extra: { format?: unknown; stream: boolean; numPredict: number } & CallOptions): string {
   return JSON.stringify({
-    model: cfg.chatModel,
+    model: extra.model || cfg.chatModel,
     messages,
     stream: extra.stream,
-    think: cfg.think,
+    think: extra.think ?? cfg.think,
     keep_alive: cfg.keepAlive,
     ...(extra.format ? { format: extra.format } : {}),
-    options: { temperature: 0, num_ctx: cfg.numCtx, num_predict: extra.numPredict },
+    options: { temperature: extra.temperature ?? 0, num_ctx: cfg.numCtx, num_predict: extra.numPredict, ...(extra.seed !== undefined ? { seed: extra.seed } : {}) },
   });
 }
 
@@ -38,9 +41,10 @@ async function post(cfg: Config, path: string, payload: string, signal?: AbortSi
 export type OnCall = (t: CallTiming) => void;
 
 /** One reply constrained to a JSON schema (Ollama structured output). Returns the parsed object. */
-export async function chatJson(cfg: Config, messages: Message[], schema: unknown, signal?: AbortSignal, onCall?: OnCall, stage = 'form'): Promise<unknown> {
+export async function chatJson(cfg: Config, messages: Message[], schema: unknown, signal?: AbortSignal, onCall?: OnCall, stage = 'form', call: CallOptions = {}): Promise<unknown> {
   const started = Date.now();
-  const res = await post(cfg, '/api/chat', body(cfg, messages, { format: schema, stream: false, numPredict: cfg.formMaxTokens }), signal);
+  const numPredict = call.numPredict ?? (call.think ? cfg.thinkMaxTokens : cfg.formMaxTokens);
+  const res = await post(cfg, '/api/chat', body(cfg, messages, { format: schema, stream: false, ...call, numPredict }), signal);
   const out = (await res.json()) as ChatChunk;
   if (out.error) throw new Error(`Ollama: ${out.error}`);
   onCall?.({
@@ -85,7 +89,9 @@ const l2 = (v: number[]): number[] => { const n = Math.sqrt(v.reduce((s, x) => s
 export async function embed(cfg: Config, texts: string[], kind: 'document' | 'query'): Promise<number[][]> {
   if (!texts.length) return [];
   const prefix = isNomic(cfg) ? (kind === 'document' ? 'search_document: ' : 'search_query: ') : '';
-  const res = await post(cfg, '/api/embed', JSON.stringify({ model: cfg.embedModel, input: texts.map((t) => prefix + t.slice(0, 4000)), keep_alive: cfg.keepAlive }));
+  const payload = JSON.stringify({ model: cfg.embedModel, input: texts.map((t) => prefix + t.slice(0, 4000)), keep_alive: cfg.keepAlive });
+  // Embedding is idempotent: one retry covers Ollama restarting its embedding runner under load.
+  const res = await post(cfg, '/api/embed', payload).catch(() => post(cfg, '/api/embed', payload));
   const out = (await res.json()) as { embeddings?: number[][] };
   if (!out.embeddings || out.embeddings.length !== texts.length) throw new Error('Ollama returned the wrong number of embeddings');
   return out.embeddings.map(l2);
