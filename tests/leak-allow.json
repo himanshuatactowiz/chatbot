@@ -1,0 +1,32 @@
+{
+  "about": "Overlaps between test questions and what the bot reads that existed on 2026-12-09 (kept by decision: existing catalog text stays, no new ones). May only shrink. See tests/no-leak.test.ts.",
+  "allowed": [
+    "alias:review_pending | core-07 | waiting for review",
+    "alias:tasks_not_completed | core-14 | not completed yet",
+    "synonyms:domains.platform | core-27 | both app and web",
+    "alias:qa_records | core-34 | qa records failed",
+    "alias:qa_rounds | core-35 | qa pass rate",
+    "distinct:qa_rounds | core-35 | pass rate per",
+    "description:submitted_delayed | core-36 | completed after their target",
+    "alias:completed_after_target | core-36 | completed after their target",
+    "distinct:completed_after_target | core-36 | after their target date",
+    "description:submitted_delayed | core-36 | after their target date",
+    "alias:completed_after_target | core-36 | after their target date",
+    "prompt:read | core-43 | has the most",
+    "description:yet_to_assign | ho-07 | assigned to anyone yet",
+    "description:unassigned_dev | ho-07 | assigned to anyone yet",
+    "synonyms:qadatas.qaOutcome | ho-15 | rejected by qa",
+    "distinct:submitted_delayed | ho-21 | finished after the target",
+    "distinct:submitted_delayed | ho-21 | after the target date",
+    "synonyms:users.role | ho-39 | lead a team",
+    "alias:qa_rounds | qa1202-27 | qa pass rate",
+    "distinct:qa_rounds | qa1202-27 | pass rate per",
+    "distinct:qa_rounds | qa1202-27 | rate per qa",
+    "distinct:qa_rounds | qa1202-27 | per qa person",
+    "alias:qa_rounds | qa1202-27 | per qa person",
+    "distinct:unassigned_dev | tms-02 | yet to assign",
+    "alias:yet_to_assign | tms-02 | yet to assign",
+    "description:unassigned_dev | tms-02 | yet to assign",
+    "alias:submitted_on_time | tms-17 | submitted on time"
+  ]
+}

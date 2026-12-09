@@ -106,7 +106,7 @@ ITEMS are the things the user said (conditions and names). For EVERY item, choos
 - "metric:<id>" when that metric itself means the item ("currently in QA" is metric:in_qa_now, "on hold" is metric:on_hold);
 - "<field>=<value>" for a filter on that stored value ("role QA" is role=QA, "POC tasks" is taskType=POC);
 - "field:<id>" for a filter whose value is written in the question: put it in "value" (a name as written, a project code, a region, a number with op gt/gte/lt/lte for "more than"/"at least"/"less than");
-- "date:<id>" when the item only says which date the period is on ("created", "assigned", "completed last month");
+- "date:<id>" when the item only says which date the period is on ("created", "assigned", "completed in a month");
 - "none" when no candidate means the item. Never pick a candidate that is only similar: code asks the user instead.
 op is "eq" unless the item needs another one (an item marked NOT is handled by code).
 

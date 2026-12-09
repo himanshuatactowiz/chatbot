@@ -163,7 +163,7 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     if (!cand) { problems.push(`item ${item.n} "${item.text}": "${d.use}" is not one of its candidates.`); continue; }
     if (cand.entry.kind === 'metric' && getMetric(cand.entry.id)?.base) {
       const top = item.candidates[0];
-      // The condition's closest entry is that base metric: it names the rows counted ("cleared QA rounds"), no rule.
+      // The condition's closest entry is that base metric: it names the rows counted, no rule.
       if (top?.entry.kind === 'metric' && top.entry.id === cand.entry.id) { fixes.push(`item ${item.n} "${item.text}" names the ${getMetric(cand.entry.id)?.unit ?? 'rows'} counted, not a rule`); continue; }
       const ruled = top?.entry.kind === 'metric' && !getMetric(top.entry.id)?.base ? top.entry.id : undefined;
       if (!ruled) { unclear.push(item); continue; }

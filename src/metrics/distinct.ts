@@ -31,7 +31,7 @@ export const DISTINCT: Record<string, string> = {
   tasks_completed: 'Task records (projects) with a completion date. Domains completed or delivered are Submitted, or All domains with the completed date for a period.',
   tasks_not_completed: 'Task records (projects) without a completion date. Unfinished domains are Open domains.',
   feasible: 'Feasible delivered domains. One sales outcome (Lost, In discussion, Project on board…) is a Sales outcome filter on this metric.',
-  no_sales_outcome: 'Only feasible domains whose sales outcome is not set yet. A specific outcome (lost, not won, in discussion) is Feasible with a Sales outcome filter.',
+  no_sales_outcome: 'Only feasible domains whose sales outcome is not set yet. Any specific stored outcome (Lost, In discussion…) is Feasible with a Sales outcome filter.',
   yet_to_assign: 'Only the exact status YetToAssign. Active domains of any status with no developer are Unassigned developer domains.',
   unassigned_dev: 'Active domains of any status with no developer. The single status YetToAssign is Yet To Assign.',
   in_rnd: 'Only the exact status in-R&D now. R&D domains in general (R&D task, in R&D now or before) are the filter R&D work.',

@@ -44,8 +44,17 @@ import { FORM_FIELDS as FIELDS, resolveRecordKeys, wrongFields } from './form-co
 import { resultKey } from './result-compare.js';
 
 process.env['NO_QUERY_LOG'] = '1';
-const filter = process.argv.slice(2).map((a) => a.toLowerCase());
+const args = process.argv.slice(2);
+const allowDirty = args.includes('--allow-dirty');
+const filter = args.filter((a) => !a.startsWith('--')).map((a) => a.toLowerCase());
 const cases = loadCases().filter((c) => c.form && (!filter.length || filter.some((f) => `${c.id} ${c.q}`.toLowerCase().includes(f))));
+
+const git = (args: string): string => { try { return execSync(`git ${args}`, { encoding: 'utf8' }).trim(); } catch { return 'unknown'; } };
+// A full run is a baseline other runs are compared with: it must be reproducible from a commit.
+if (!filter.length && !allowDirty && git('status --porcelain') !== '') {
+  console.error('The working tree has uncommitted changes: commit them first, so this report can be reproduced (or pass --allow-dirty).');
+  process.exit(1);
+}
 
 const now = new Date();
 const cfg = loadConfig();
@@ -66,7 +75,6 @@ const out = `logs/forms/${stamp}.txt`;
 const say = (s: string): void => { console.log(s); appendFileSync(out, `${s}\n`, 'utf8'); };
 
 const short = (digest: string): string => (/^[0-9a-f]{64}$/.test(digest) ? digest.slice(0, 12) : digest);
-const git = (args: string): string => { try { return execSync(`git ${args}`, { encoding: 'utf8' }).trim(); } catch { return 'unknown'; } };
 const header = {
   date: now.toISOString(),
   now: now.toISOString(),
