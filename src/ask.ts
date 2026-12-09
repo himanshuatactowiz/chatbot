@@ -240,7 +240,9 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
     : [];
   const raw = await read(cfg, { question, previous: opts.previous, examples }, opts.signal, onCall);
   // What the reading put in the wrong place (a name as a condition, a breakdown as a condition…), from the database.
-  const tidy = tidyReading(raw, { question, people: (await ctx.refs.people()).map((p) => p.name), codes: hints.codes });
+  const people = (await ctx.refs.people()).map((p) => p.name);
+  const personSet = new Set(people.map((p) => p.toLowerCase()));
+  const tidy = tidyReading(raw, { question, people, codes: hints.codes });
   const reading = tidy.reading;
   fixes.push(...tidy.fixes);
   let form: Form = emptyForm('unsupported');
@@ -296,7 +298,7 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   // No repair call: in the 2026-12-04 eval a second pick fixed 3 of 12 forms and turned 5 into a wrong answer. A form
   // that fails the checks is asked about instead. Several picks that disagree are asked about too (agree() in understand.ts).
   try {
-    const agreed = agree(picked, (c) => buildForm(c, reading, found, opts.previous?.form, { filterSwapMargin: cfg.filterSwapMargin }), cfg.agreement);
+    const agreed = agree(picked, (c) => buildForm(c, reading, found, opts.previous?.form, { filterSwapMargin: cfg.filterSwapMargin, isPerson: (t) => personSet.has(t.toLowerCase()) }), cfg.agreement);
     votes = agreed.votes;
     if (agreed.ask) {
       logUnanswered(question, agreed.verified.form);

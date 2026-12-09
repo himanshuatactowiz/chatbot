@@ -16,7 +16,7 @@
  *  - Two items choosing two metrics: the item that loses least by becoming a filter of the other metric (by the
  *    matcher's scores) becomes that filter; when neither can, the user is asked.
  */
-import { datesOf, dimsOf, getMetric } from '../metrics/catalog.js';
+import { baseOf, datesOf, dimsOf, getMetric } from '../metrics/catalog.js';
 import type { Dimension } from '../metrics/types.js';
 import { emptyForm, type Form } from './form.js';
 import { baseFor, type Candidate, type Item, type Matched } from './match.js';
@@ -42,6 +42,23 @@ const selects = (metricId: string, path: string): boolean =>
   Boolean(getMetric(metricId)?.stages.some((s) => '$match' in s && typeof s['$match'] === 'object' && s['$match'] !== null && path in s['$match']));
 /** Does the metric select on status itself? Then a status filter is redundant. */
 const setsStatus = (metricId: string): boolean => selects(metricId, 'status');
+
+/** A $match condition that says "no value": missing, null, or an empty list. */
+const isEmptyTest = (v: unknown): boolean =>
+  v === null || (Array.isArray(v) && !v.length)
+  || (typeof v === 'object' && v !== null && (('$exists' in v && (v as { $exists: unknown }).$exists === false) || ('$size' in v && (v as { $size: unknown }).$size === 0)));
+
+/**
+ * Does the metric count only rows where this stored field is empty ("Tasks without TL": no assignedToTL)? Then a
+ * filter naming a value of that field contradicts it: no row can have both. Read from the metric's own stages.
+ */
+export function emptiesField(metricId: string, path: string): boolean {
+  return Boolean(getMetric(metricId)?.stages.some((s) => {
+    const m = '$match' in s ? s['$match'] : undefined;
+    if (typeof m !== 'object' || m === null) return false;
+    return Object.entries(m as Record<string, unknown>).some(([k, v]) => (k === path || k === `${path}.0`) && isEmptyTest(v));
+  }));
+}
 
 /** "list them" / "which are those": the previous form, listed. */
 export function listPrevious(previous: Form): Form {
@@ -140,6 +157,8 @@ export function baseMetric(chosen: string, filters: FilterDecision[], dateItems:
 export interface BuildOptions {
   /** Two items with two metrics: how far below its metric a filter may score to replace it (resolveTwoMetrics). */
   filterSwapMargin?: number;
+  /** Is this text a person's name in the database (refs.people())? Without it, lost names are not checked. */
+  isPerson?: (text: string) => boolean;
 }
 
 export function buildForm(choice: Choice, reading: Reading, matched: Matched, previous?: Form, opts: BuildOptions = {}): Verified {
@@ -161,6 +180,14 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     if (!d || d.use === NONE) { unclear.push(item); continue; }
     const cand = chosenCandidate(item, d.use);
     if (!cand) { problems.push(`item ${item.n} "${item.text}": "${d.use}" is not one of its candidates.`); continue; }
+    // A person's name given as the value of a metric choice, and named by no other item: the metric would drop it.
+    const value = d.value?.trim() ?? '';
+    if (cand.entry.kind === 'metric' && value && opts.isPerson?.(value)
+      && !matched.items.some((i) => i.nameKind === 'person' && i.text.toLowerCase() === value.toLowerCase())) {
+      fixes.push(`item ${item.n} "${item.text}": the person ${value} would be lost in ${cand.entry.id}`);
+      unclear.push(item);
+      continue;
+    }
     if (cand.entry.kind === 'metric' && getMetric(cand.entry.id)?.base) {
       const top = item.candidates[0];
       // The condition's closest entry is that base metric: it names the rows counted, no rule.
@@ -193,9 +220,9 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     const base = baseMetric(f.metric, filterDecisions, dateItems.length, matched);
     if (base) { fixes.push(base.why); f.metric = base.id; }
   }
-  const metric = getMetric(f.metric);
+  let metric = getMetric(f.metric);
   if (!metric) return { form: f, fixes, problem: problems[0] ?? 'no metric was chosen: choose one from METRICS.' };
-  const dims = dimsOf(metric);
+  let dims = dimsOf(metric);
 
   const fresh: Filter[] = [];
   for (const x of filterDecisions) {
@@ -213,6 +240,18 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     seen.add(k);
     return true;
   });
+  // A metric that counts rows where a field is empty, with a filter on a value of that field ("Tasks without TL" for
+  // TL X): no row has both. The question counts the rows of that value: the base metric of what it counts.
+  const clash = f.filters.find((x) => x.op !== 'exists' && x.op !== 'ne' && dims[x.field] && emptiesField(metric?.id ?? '', dims[x.field]?.path ?? ''));
+  if (clash) {
+    const options = [baseFor(matched), baseOf(metric.unit)?.id].map((id) => (id ? getMetric(id) : undefined));
+    const base = options.find((m) => m && f.filters.every((x) => dimsOf(m)[x.field]));
+    if (!base) return { form: f, fixes, problem: `${metric.label} counts rows with no ${dims[clash.field]?.label ?? clash.field}, but the question names one.` };
+    fixes.push(`${metric.id} counts rows with no ${clash.field}, and the question names ${clash.field} ${clash.value}: used ${base.id}`);
+    f.metric = base.id;
+    metric = base;
+    dims = dimsOf(base);
+  }
   const problem = problems[0];
 
   // What the reading says directly.

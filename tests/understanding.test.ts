@@ -154,6 +154,12 @@ describe('tidying the reading (names, codes, breakdowns, dates)', () => {
     assert.deepEqual(t.reading.conditions, []);
     assert.deepEqual(t.reading.names, [{ kind: 'person', text: 'Vaibhav Kot', as: 'tl' }]);
   });
+  it('a full name from the database written next to a catalog word ("TL") becomes a name, related by that word', () => {
+    // Synthetic name, and the clean phrase holds only the relation: the name is found in the user's words.
+    const t = tidyReading(emptyReading({ summary: 's', conditions: [cond('tl', 'TL Meera Kapoor')] }), { question: 'q', people: ['Meera Kapoor', 'Meera Rao'], codes: [] });
+    assert.deepEqual(t.reading.conditions, []);
+    assert.deepEqual(t.reading.names, [{ kind: 'person', text: 'Meera Kapoor', as: 'tl' }]);
+  });
   it('a condition whose user words are only a name: the clean phrase is the relation', () => {
     const t = tidy({ conditions: [cond('developer', 'Ajay')] });
     assert.deepEqual(t.reading.names, [{ kind: 'person', text: 'Ajay', as: 'developer' }]);

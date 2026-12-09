@@ -8,7 +8,7 @@ import { emptyForm, FormSchema } from '../src/understand/form.js';
 import type { Candidate, Entry, Item, Matched } from '../src/understand/match.js';
 import { emptyReading, type Reading } from '../src/understand/read.js';
 import { PickSchema, type Choice, type Decision } from '../src/understand/understand.js';
-import { buildForm, listPrevious, recordsForm } from '../src/understand/verify.js';
+import { buildForm, emptiesField, listPrevious, recordsForm } from '../src/understand/verify.js';
 
 const c = (entry: Entry, score = 0.8): Candidate => ({ entry, score });
 const metric = (id: string, label = id): Entry => ({ kind: 'metric', id, label, text: label });
@@ -192,5 +192,32 @@ describe('details', () => {
     const f = recordsForm(reading({ kind: 'details', names: [{ kind: 'project', text: 'RD-655', as: '' }, { kind: 'person', text: 'Ajay', as: '' }] }));
     assert.deepEqual(f.records, [{ kind: 'task', key: 'RD-655' }, { kind: 'user', key: 'Ajay' }]);
     assert.equal(emptyForm('record').intent, f.intent);
+  });
+});
+
+describe('buildForm: a metric of empty fields and a named value of that field', () => {
+  // Synthetic names: no test question uses them.
+  const tlItem = item(2, 'Meera Kapoor (tl)', [field('tl')], { source: 'name', nameKind: 'person', name: 'Meera Kapoor' });
+
+  it('reads from the metric\'s stages which fields it requires empty', () => {
+    assert.equal(emptiesField('unassigned_tl', 'assignedToTL'), true);
+    assert.equal(emptiesField('unassigned_dev', 'developers'), true);
+    assert.equal(emptiesField('tasks', 'assignedToTL'), false);
+    assert.equal(emptiesField('unassigned_tl', 'developers'), false);
+  });
+
+  it('"without TL" with a named TL counts the rows of that TL (the base metric), not none', () => {
+    const tl = item(1, 'tl', [metric('unassigned_tl')]);
+    const v = buildForm(choice('unassigned_tl', { 1: 'metric:unassigned_tl', 2: { use: 'field:tl', value: 'Meera Kapoor' } }), reading(), matched([tl, tlItem]));
+    assert.equal(v.form.metric, 'tasks');
+    assert.deepEqual(v.form.filters, [{ field: 'tl', value: 'Meera Kapoor', op: 'eq' }]);
+    assert.ok(v.fixes.some((f) => /counts rows with no tl/.test(f)));
+  });
+
+  it('a person written as the value of a metric choice, and no name item, is asked about (never dropped)', () => {
+    const tl = item(1, 'tl', [metric('unassigned_tl')]);
+    const isPerson = (t: string): boolean => t.toLowerCase() === 'meera kapoor';
+    const v = buildForm(choice('total', { 1: { use: 'metric:unassigned_tl', value: 'Meera Kapoor' } }), reading(), matched([tl]), undefined, { isPerson });
+    assert.deepEqual(v.unclear?.map((i) => i.n), [1]);
   });
 });

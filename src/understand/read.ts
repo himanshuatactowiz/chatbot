@@ -170,6 +170,10 @@ const CATALOG_WORDS = new Set([
   ...Object.values(DIMENSIONS).flatMap((dims) => Object.values(dims).flatMap((d) => [...tokens(d.label), ...(d.values ?? []).flatMap((v) => tokens(v))])),
 ]);
 
+/** Words of the labels of person fields (Developer, TL, QA person…): a phrase made only of these relates a person. */
+const PERSON_FIELD_WORDS = new Set(Object.values(DIMENSIONS).flatMap((dims) => Object.values(dims).filter((d) => d.kind === 'user').flatMap((d) => tokens(d.label))));
+const isRelation = (phrase: string): boolean => { const t = tokens(phrase); return t.length > 0 && t.every((w) => PERSON_FIELD_WORDS.has(w)); };
+
 /** Labels of fields one can split by (a yes/no field's label is itself a condition: "Assigned to QA"), as words. */
 const FIELD_LABELS = [...new Set(Object.values(DIMENSIONS).flatMap((dims) => Object.values(dims).filter((d) => d.kind !== 'bool').map((d) => d.label)))]
   .map((label) => ({ label, words: tokens(label) }));
@@ -186,7 +190,8 @@ export interface TidyInput {
  * Puts what the reading wrote in the wrong place where it belongs, using only the catalog's own words and the
  * database, never word lists:
  *  - a condition naming a person ("tl Meera Kapoor", "developer" said as "Meera") becomes a name, related as the rest of
- *    the condition says; a person is a word of someone's name that is not a word of the catalog;
+ *    the condition says; a person is someone's full name as stored, written anywhere in the condition, or a word of
+ *    someone's name that is not a word of the catalog;
  *  - a condition naming a project code that exists becomes a project name;
  *  - in a breakdown question, a condition that only names a field ("status", "per department", "QA person") becomes
  *    the breakdown;
@@ -200,6 +205,12 @@ export function tidyReading(r: Reading, input: TidyInput): { reading: Reading; f
   const words = (s: string): string[] => s.split(/[^\p{L}\p{N}&-]+/u).filter(Boolean);
   const names = [...r.names];
   const has = (text: string): boolean => names.some((n) => n.text.toLowerCase() === text.toLowerCase());
+  // Full names of two or more words, longest first, as they are stored.
+  const fullNames = input.people.map((p) => ({ name: p, w: words(p.toLowerCase()) })).filter((p) => p.w.length >= 2).sort((a, b) => b.w.length - a.w.length);
+  const fullNameIn = (text: string): string | undefined => {
+    const t = ` ${words(text.toLowerCase()).join(' ')} `;
+    return fullNames.find((p) => t.includes(` ${p.w.join(' ')} `))?.name;
+  };
   const conditions: Reading['conditions'] = [];
   const breakdownBy = [...r.breakdownBy];
   const action = r.action;
@@ -217,6 +228,22 @@ export function tidyReading(r: Reading, input: TidyInput): { reading: Reading; f
     if (code) {
       if (!has(code)) names.push({ kind: 'project', text: code, as: '' });
       fixes.push(`condition "${c.meaning}" is the project ${code}`);
+      continue;
+    }
+    // A person's full name from the database, written anywhere in the condition ("TL Meera Kapoor"): the rest of the
+    // condition's words say how the person relates ("TL").
+    // A name the reading already has, said next to a real rule ("is X working on"), leaves the rule a condition; one
+    // whose clean phrase only names a person field ("tl") is that name's relation.
+    const inMeaningFull = fullNameIn(c.meaning);
+    const full = inMeaningFull ?? fullNameIn(said);
+    if (full && (inMeaningFull || !has(full) || isRelation(c.meaning))) {
+      const own = new Set(words(full).map((w) => w.toLowerCase()));
+      const rest = (s: string): string => words(s).filter((w) => !own.has(w.toLowerCase())).join(' ');
+      const as = rest(c.meaning) || rest(said);
+      const known = names.findIndex((n) => n.text.toLowerCase() === full.toLowerCase());
+      if (known < 0) names.push({ kind: 'person', text: full, as });
+      else if (!names[known]?.as && as) names[known] = { ...(names[known] as Reading['names'][number]), as };
+      fixes.push(`condition "${c.meaning}" is the person ${full}${as ? ` (${as})` : ''}`);
       continue;
     }
     // A person: the name words of the clean phrase, else of the user's words when those are only the name.
