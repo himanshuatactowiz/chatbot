@@ -106,7 +106,7 @@ function filterFor(x: FilterDecision, dims: Record<string, Dimension>, metricId:
  * only when the filter is nearly as close as the metric (at most `maxLoss` below it: "QA Running" never becomes
  * "Assigned to QA"). Changes the lists in place; leaves them when no item can become a filter (the user is asked).
  */
-export function resolveTwoMetrics(metricsChosen: { item: Item; id: string }[], filters: FilterDecision[], fixes: string[], maxLoss = 0.12): void {
+export function resolveTwoMetrics(metricsChosen: { item: Item; id: string }[], filters: FilterDecision[], fixes: string[], maxLoss = 0.12, applies?: Applies): void {
   const ids = [...new Set(metricsChosen.map((m) => m.id))];
   if (ids.length !== 2) return;
   let best: { at: number; alt: Candidate; loss: number; other: string } | undefined;
@@ -117,7 +117,8 @@ export function resolveTwoMetrics(metricsChosen: { item: Item; id: string }[], f
     if (!metric) return;
     const dims = dimsOf(metric);
     const own = mc.item.candidates.find((c) => c.entry.kind === 'metric' && c.entry.id === mc.id)?.score ?? 0;
-    const alt = mc.item.candidates.filter((c) => c.entry.kind === 'value' && dims[c.entry.id] && !(c.entry.id === 'status' && setsStatus(other)))
+    // Never a field the other metric's rows cannot have (the database says so): that filter would only give 0.
+    const alt = mc.item.candidates.filter((c) => c.entry.kind === 'value' && dims[c.entry.id] && !(c.entry.id === 'status' && setsStatus(other)) && applies?.(other, c.entry.id) !== false)
       .sort((a, b) => b.score - a.score)[0];
     if (alt && own - alt.score <= maxLoss && (!best || own - alt.score < best.loss)) best = { at, alt, loss: own - alt.score, other };
   });
@@ -133,7 +134,18 @@ export function resolveTwoMetrics(metricsChosen: { item: Item; id: string }[], f
  * same rows as the base (same unit, no measures of its own) but adds a rule, and nothing in the question states it.
  */
 export function baseMetric(chosen: string, filters: FilterDecision[], dateItems: number, matched: Matched): { id: string; why: string } | undefined {
-  const baseId = baseFor(matched);
+  // The base of what the question counts; else, when that cannot hold the filters ("projects" read as tasks, a
+  // filter of domains), the base of the rows the model's metric counts.
+  const model = getMetric(chosen);
+  const own = model ? baseOf(model.unit)?.id : undefined;
+  for (const baseId of [...new Set([baseFor(matched), own])]) {
+    const r = baseMetricOf(baseId, chosen, filters, dateItems, matched);
+    if (r) return r;
+  }
+  return undefined;
+}
+
+function baseMetricOf(baseId: string | undefined, chosen: string, filters: FilterDecision[], dateItems: number, matched: Matched): { id: string; why: string } | undefined {
   const base = baseId ? getMetric(baseId) : undefined;
   if (!base || chosen === base.id) return undefined;
   const model = getMetric(chosen);
@@ -159,7 +171,12 @@ export interface BuildOptions {
   filterSwapMargin?: number;
   /** Is this text a person's name in the database (refs.people())? Without it, lost names are not checked. */
   isPerson?: (text: string) => boolean;
+  /** Can rows of this metric have this field (refs.fieldApplies)? false only on evidence; undefined = not known. */
+  applies?: Applies;
 }
+
+/** Can rows of a metric have a field: false only on evidence from the database, undefined when not known. */
+export type Applies = (metricId: string, dimId: string) => boolean | undefined;
 
 export function buildForm(choice: Choice, reading: Reading, matched: Matched, previous?: Form, opts: BuildOptions = {}): Verified {
   const fixes: string[] = [];
@@ -202,7 +219,7 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
   }
   if (unclear.length) return { form: f, fixes, unclear };
 
-  resolveTwoMetrics(metricsChosen, filterDecisions, fixes, opts.filterSwapMargin);
+  resolveTwoMetrics(metricsChosen, filterDecisions, fixes, opts.filterSwapMargin, opts.applies);
   // The metric: the one an item chose, else the model's metric, else (a change) the previous one.
   const itemMetricIds = [...new Set(metricsChosen.map((m) => m.id))];
   if (itemMetricIds.length > 1) {
@@ -248,6 +265,18 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     const base = options.find((m) => m && f.filters.every((x) => dimsOf(m)[x.field]));
     if (!base) return { form: f, fixes, problem: `${metric.label} counts rows with no ${dims[clash.field]?.label ?? clash.field}, but the question names one.` };
     fixes.push(`${metric.id} counts rows with no ${clash.field}, and the question names ${clash.field} ${clash.value}: used ${base.id}`);
+    f.metric = base.id;
+    metric = base;
+    dims = dimsOf(base);
+  }
+  // A filter on a field the metric's rows never have (by the database) can only give 0: the metric the model added
+  // gives way to the base metric of its rows; a metric an item chose is asked about.
+  const cannot = f.filters.find((x) => opts.applies?.(metric?.id ?? '', x.field) === false);
+  if (cannot) {
+    const base = itemMetric ? undefined : [baseFor(matched), baseOf(metric.unit)?.id].map((id) => (id ? getMetric(id) : undefined))
+      .find((m) => m && f.filters.every((x) => dimsOf(m)[x.field] && opts.applies?.(m.id, x.field) !== false));
+    if (!base) return { form: f, fixes, problem: `${metric.label} has no ${dims[cannot.field]?.label ?? cannot.field} on any of its rows.` };
+    fixes.push(`${metric.id} rows never have ${cannot.field}: used ${base.id}`);
     f.metric = base.id;
     metric = base;
     dims = dimsOf(base);

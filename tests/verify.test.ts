@@ -100,8 +100,11 @@ describe('buildForm: one decision per item', () => {
   });
 
   it('a status filter on a metric that sets status is dropped', () => {
-    const it1 = item(1, 'terminated', [value('status', 'Terminated'), metric('terminated')]);
-    const v = buildForm(choice('on_hold', { 1: 'status=Terminated' }), reading(), matched([it1]));
+    // The metric is an item's choice, so it states a rule and stays; its status makes the status filter redundant.
+    const hold = item(1, 'on hold', [metric('on_hold')]);
+    const it2 = item(2, 'terminated', [value('status', 'Terminated'), metric('terminated')]);
+    const v = buildForm(choice('on_hold', { 1: 'metric:on_hold', 2: 'status=Terminated' }), reading(), matched([hold, it2]));
+    assert.equal(v.form.metric, 'on_hold');
     assert.deepEqual(v.form.filters, []);
     assert.ok(v.fixes.some((f) => f.includes('redundant')));
   });
@@ -234,5 +237,29 @@ describe('buildForm: a breakdown with no field', () => {
     const v = buildForm(choice('tasks'), reading({ action: 'breakdown' }), matched([], { breakdown: [[c(field('department', 'enum'))]] }));
     assert.equal(v.form.groupBy, 'department');
     assert.equal(v.ask, undefined);
+  });
+});
+
+describe('buildForm: fields the metric\'s rows cannot have (database evidence)', () => {
+  const scored = (n: number, text: string, cands: [Entry, number][]): Item => ({ n, source: 'condition', text, negated: false, candidates: cands.map(([e, s]) => c(e, s)) });
+  const busy = scored(1, 'being worked on', [[metric('currently_delayed'), 0.65], [value('salesOutcome', 'Project on board'), 0.62]]);
+  const inProgress = scored(2, 'in progress', [[metric('in_progress'), 0.89]]);
+  const pick = choice('in_progress', { 1: 'metric:currently_delayed', 2: 'metric:in_progress' });
+
+  it('without evidence, two metrics resolve by turning the closer item into a filter (unchanged)', () => {
+    const v = buildForm(pick, reading(), matched([busy, inProgress]));
+    assert.deepEqual(v.form.filters.map((f) => f.field), ['salesOutcome']);
+  });
+  it('never turns an item into a filter the other metric\'s rows cannot have: asked about instead', () => {
+    const applies = (m: string, d: string): boolean | undefined => (m === 'in_progress' && d === 'salesOutcome' ? false : undefined);
+    const v = buildForm(pick, reading(), matched([busy, inProgress]), undefined, { applies });
+    assert.match(v.problem ?? '', /only one metric counts/);
+  });
+  it('a filter an item chose, on a metric an item chose whose rows never have it, is asked about', () => {
+    const open = item(1, 'open', [metric('open')]);
+    const lost = item(2, 'lost', [value('salesOutcome', 'Lost')]);
+    const applies = (m: string, d: string): boolean | undefined => (m === 'open' && d === 'salesOutcome' ? false : undefined);
+    const v = buildForm(choice('open', { 1: 'metric:open', 2: 'salesOutcome=Lost' }), reading(), matched([open, lost]), undefined, { applies });
+    assert.match(v.problem ?? '', /has no .* on any of its rows/);
   });
 });

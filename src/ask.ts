@@ -14,7 +14,7 @@ import type { Db, Document } from 'mongodb';
 import { clarifyAnswer, messageAnswer, metricAnswer, recordAnswer, type Answer, type CompanionCount } from './answer.js';
 import { loadConfig } from './config.js';
 import type { CallTiming } from './llm.js';
-import { datesOf, dimsOf, getMetric, METRICS } from './metrics/catalog.js';
+import { baseOf, datesOf, dimsOf, getMetric, METRICS } from './metrics/catalog.js';
 import { runMetric, type MetricResult } from './metrics/run.js';
 import { searchDocs } from './rag/search.js';
 import { recordCards, type RecordRef } from './records.js';
@@ -26,7 +26,7 @@ import { exampleBankFor, type Example, type Similar } from './understand/example
 import { baseFor, matcherFor, unmatched, type Matched } from './understand/match.js';
 import { read, tidyReading, type Reading } from './understand/read.js';
 import { agree, pickMany, type Choice, type PickInput } from './understand/understand.js';
-import { buildForm, listPrevious, recordsForm } from './understand/verify.js';
+import { buildForm, listPrevious, recordsForm, type Applies } from './understand/verify.js';
 
 export interface Context { db: Db; refs: Refs; docs: () => readonly StoredDoc[] }
 
@@ -302,7 +302,8 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   // No repair call: in the 2026-12-04 eval a second pick fixed 3 of 12 forms and turned 5 into a wrong answer. A form
   // that fails the checks is asked about instead. Several picks that disagree are asked about too (agree() in understand.ts).
   try {
-    const agreed = agree(picked, (c) => buildForm(c, reading, found, opts.previous?.form, { filterSwapMargin: cfg.filterSwapMargin, isPerson: (t) => personSet.has(t.toLowerCase()) }), cfg.agreement);
+    const applies = await applicability(ctx.refs, found, picked);
+    const agreed = agree(picked, (c) => buildForm(c, reading, found, opts.previous?.form, { filterSwapMargin: cfg.filterSwapMargin, isPerson: (t) => personSet.has(t.toLowerCase()), applies }), cfg.agreement);
     votes = agreed.votes;
     if (agreed.ask) {
       logUnanswered(question, agreed.verified.form);
@@ -354,4 +355,24 @@ export async function ask(ctx: Context, question: string, opts: AskOptions = {})
     if (userError) return done(userError);
     throw e;
   }
+}
+
+/**
+ * Which fields the rows of the metrics this question could use can have, from the database (refs.fieldApplies): every
+ * metric among the items' candidates and the picks, with their base metrics, against every field among the items'
+ * candidates. Read before the forms are built, so building stays free of the database.
+ */
+async function applicability(refs: Refs, matched: Matched, choices: readonly Choice[]): Promise<Applies> {
+  const cands = matched.items.flatMap((i) => i.candidates);
+  const ids = new Set<string>([...choices.map((c) => c.metric), ...cands.filter((c) => c.entry.kind === 'metric').map((c) => c.entry.id), baseFor(matched) ?? ''].filter(Boolean));
+  for (const id of [...ids]) { const b = baseOf(getMetric(id)?.unit ?? '')?.id; if (b) ids.add(b); }
+  const fields = new Set(cands.filter((c) => c.entry.kind === 'value' || c.entry.kind === 'field').map((c) => c.entry.id));
+  const known = new Map<string, boolean | undefined>();
+  await Promise.all([...ids].flatMap((id) => {
+    const metric = getMetric(id);
+    if (!metric) return [];
+    const dims = dimsOf(metric);
+    return [...fields].filter((f) => dims[f]).map(async (f) => { known.set(`${id}|${f}`, await refs.fieldApplies(metric, dims[f]?.path ?? '')); });
+  }));
+  return (metricId, dimId) => known.get(`${metricId}|${dimId}`);
 }

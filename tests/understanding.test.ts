@@ -68,6 +68,13 @@ describe('base metric', () => {
     assert.deepEqual(v.form.filters, [{ field: 'salesOutcome', value: 'Lost', op: 'eq' }]);
     assert.ok(v.fixes.some((f) => f.includes('replaced by total')));
   });
+  it('when the base of what the question counts cannot hold the filter, uses the base of the model\'s own rows', () => {
+    // The question counts tasks ("projects"), the filter is a field of domains: the rule the model added still goes.
+    const lost = item(1, 'lost', [value('salesOutcome', 'Lost')]);
+    const v = buildForm(choice('submitted_delayed', { 1: 'salesOutcome=Lost' }), emptyReading({ summary: 's' }), matched([lost], { units: unitsFor('tasks') }));
+    assert.equal(v.form.metric, 'total');
+    assert.deepEqual(v.form.filters, [{ field: 'salesOutcome', value: 'Lost', op: 'eq' }]);
+  });
   it('uses the base when the filter is on another field than the model\'s metric selects (qa1204-01 "sent to QA")', () => {
     const sent = item(1, 'sent to QA', [value('qaReviewed', 'yes'), metric('submitted_for_qa')]);
     const v = buildForm(choice('submitted_for_qa', { 1: 'qaReviewed=yes' }), emptyReading({ summary: 's' }), matched([sent], { units: unitsFor('domains') }));

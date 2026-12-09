@@ -4,6 +4,7 @@
  * results back into names.
  */
 import type { Db, Document, ObjectId } from 'mongodb';
+import type { Metric } from './metrics/types.js';
 
 /** The question is ambiguous (two people called Ajay): ask instead of guessing. */
 export class ClarifyError extends Error {
@@ -19,6 +20,10 @@ export interface Person { id: ObjectId; name: string }
 export interface Site { name: string; key: string; taskId: ObjectId }
 
 const MAX_AGE_MS = 10 * 60_000;
+/** Collections whose rows are stored as counted (not built by a pipeline): a metric's own stages run on them. */
+const STORED = new Set(['domains', 'tasks', 'users', 'qadatas']);
+/** Rows with a field expected on a metric before seeing none counts as evidence it cannot have it (fieldApplies). */
+const EXPECTED = 3;
 const loose = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 /** A website as people type it: no protocol, no "www.", no trailing slash, lower case. */
@@ -55,10 +60,66 @@ export class Refs {
   private cache: Promise<Cache> | undefined;
   private loadedAt = 0;
   private readonly distinct = new Map<string, Promise<string[]>>();
+  private readonly applies = new Map<string, Promise<boolean | undefined>>();
 
   constructor(readonly db: Db) {}
 
-  clear(): void { this.cache = undefined; this.distinct.clear(); }
+  clear(): void { this.cache = undefined; this.distinct.clear(); this.applies.clear(); this.shares.clear(); }
+
+  /**
+   * Can a row the metric counts have this stored field set? Read from the database, cached with the rest.
+   *  true       some row the metric counts has it;
+   *  false      a filter on it can only give 0 ("sales outcome" of domains still in progress), on evidence: none of
+   *             its rows has it, though at least EXPECTED would be if it were set as often as on all rows;
+   *  undefined  not known: too few rows to say, a computed or joined field, or rows built by a pipeline.
+   */
+  fieldApplies(metric: Metric, path: string): Promise<boolean | undefined> {
+    if (this.cache && Date.now() - this.loadedAt > MAX_AGE_MS) this.clear();
+    if (!STORED.has(metric.collection) || metric.needsTask || path.startsWith('_')) return Promise.resolve(undefined);
+    const key = `${metric.id}|${path}`;
+    let p = this.applies.get(key);
+    if (!p) {
+      p = (async (): Promise<boolean | undefined> => {
+        const live = await this.liveClause(metric.collection);
+        const set = { $match: { [path]: { $exists: true, $nin: [null, '', []] } } };
+        const count = async (stages: Document[], limit?: number): Promise<number> => ((await this.db.collection(metric.collection).aggregate([
+          ...(live ? [{ $match: live }] : []),
+          ...stages,
+          ...(limit ? [{ $limit: limit }] : []),
+          { $count: 'n' },
+        ]).toArray())[0]?.['n'] as number | undefined) ?? 0;
+        if (await count([...metric.stages, set], 1)) return true;
+        // None of the metric's rows has it. That is evidence only when, were the field set on its rows as often as on
+        // all rows, some would be expected: at least EXPECTED of them (none seen by chance: about 5%).
+        const share = await this.fieldShare(metric.collection, path);
+        const rows = await count(metric.stages);
+        return rows * share >= EXPECTED ? false : undefined;
+      })().catch(() => undefined);
+      this.applies.set(key, p);
+    }
+    return p;
+  }
+
+  private readonly shares = new Map<string, Promise<number>>();
+  /** Share of the collection's live rows with this stored field set (0..1). */
+  private fieldShare(collection: string, path: string): Promise<number> {
+    const key = `${collection}|${path}`;
+    let p = this.shares.get(key);
+    if (!p) {
+      p = (async (): Promise<number> => {
+        const live = await this.liveClause(collection);
+        const [row] = await this.db.collection(collection).aggregate([
+          ...(live ? [{ $match: live }] : []),
+          { $group: { _id: null, all: { $sum: 1 }, set: { $sum: { $cond: [{ $and: [{ $ne: [{ $ifNull: [`$${path}`, null] }, null] }, { $ne: [`$${path}`, ''] }, { $ne: [`$${path}`, []] }] }, 1, 0] } } } },
+        ]).toArray();
+        const all = Number(row?.['all'] ?? 0);
+        return all ? Number(row?.['set'] ?? 0) / all : 0;
+      })();
+      p.catch(() => this.shares.delete(key));
+      this.shares.set(key, p);
+    }
+    return p;
+  }
 
   private load(): Promise<Cache> {
     if (this.cache && Date.now() - this.loadedAt > MAX_AGE_MS) this.clear();
