@@ -13,7 +13,7 @@ import { DIMENSIONS, DOMAIN_STATUSES, ROLES } from '../metrics/dimensions.js';
 import { examplesBlock, type Similar } from './examples.js';
 import { compactForm, type Form } from './form.js';
 import { tokens } from './match.js';
-import { datesIn, PERIOD_HELP } from './periods.js';
+import { datesIn, PERIOD_HELP, resolvePeriod } from './periods.js';
 
 export const KINDS = ['data', 'details', 'search', 'other'] as const;
 export const ACTIONS = ['count', 'list', 'breakdown'] as const;
@@ -174,6 +174,10 @@ const CATALOG_WORDS = new Set([
 const PERSON_FIELD_WORDS = new Set(Object.values(DIMENSIONS).flatMap((dims) => Object.values(dims).filter((d) => d.kind === 'user').flatMap((d) => tokens(d.label))));
 const isRelation = (phrase: string): boolean => { const t = tokens(phrase); return t.length > 0 && t.every((w) => PERSON_FIELD_WORDS.has(w)); };
 
+/** Is this what some metric counts (its unit: domains, tasks, people…)? */
+const UNIT_WORDS = METRICS.map((m) => tokens(m.unit));
+const isUnit = (things: string): boolean => { const t = tokens(things); return t.length > 0 && UNIT_WORDS.some((u) => t.every((w) => u.includes(w))); };
+
 /** Labels of fields one can split by (a yes/no field's label is itself a condition: "Assigned to QA"), as words. */
 const FIELD_LABELS = [...new Set(Object.values(DIMENSIONS).flatMap((dims) => Object.values(dims).filter((d) => d.kind !== 'bool').map((d) => d.label)))]
   .map((label) => ({ label, words: tokens(label) }));
@@ -216,6 +220,20 @@ export function tidyReading(r: Reading, input: TidyInput): { reading: Reading; f
   const action = r.action;
   let time = r.time;
 
+  // A period that is no period token but holds two dates ("2026-11-01..2026-11-15") is the range between them.
+  if (time.period && !resolvePeriod(time.period)) {
+    const iso = (time.period.match(/\d{4}-\d{2}-\d{2}/g) ?? []).sort();
+    if (iso.length === 2 && !time.from && !time.to) {
+      time = { ...time, period: '', from: iso[0] as string, to: iso[1] as string };
+      fixes.push(`period "${r.time.period}" is the range ${time.from}..${time.to}`);
+    }
+  }
+  // "How many" of something the catalog counts, about a named record, is a count, not that record's details.
+  let kind = r.kind;
+  if (kind === 'details' && r.action === 'count' && r.names.length && isUnit(r.things)) {
+    kind = 'data';
+    fixes.push(`a count of ${r.things} of ${r.names.map((n) => n.text).join(', ')}: data, not details`);
+  }
   const timeless = !time.period && !time.from && !time.to && !time.perEach;
   const days = datesIn(input.question).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
   const range = timeless && days.length === 2 ? { from: days[0] as string, to: days[1] as string } : undefined;
@@ -274,5 +292,5 @@ export function tidyReading(r: Reading, input: TidyInput): { reading: Reading; f
   }
   // A project code the reading left out of a data question.
   if (r.kind === 'data') for (const code of input.codes) if (!has(code)) { names.push({ kind: 'project', text: code, as: '' }); fixes.push(`added the project ${code} named in the question`); }
-  return { reading: { ...r, conditions, names, breakdownBy, action, time }, fixes };
+  return { reading: { ...r, kind, conditions, names, breakdownBy, action, time }, fixes };
 }

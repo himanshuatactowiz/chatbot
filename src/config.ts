@@ -33,6 +33,11 @@ export const ConfigSchema = z.object({
    * scores at most this much below its metric (so "in R&D" can become "R&D work: yes", "QA Running" never "Assigned").
    */
   filterSwapMargin: z.number().min(0).max(1).default(0.12),
+  /**
+   * Understanding: a breakdown question whose reading names no field takes the field closest to a phrase of its
+   * summary when that scores at least this; otherwise the bot asks what to break down by. 0 = off.
+   */
+  breakdownMinScore: z.number().min(0).max(1).default(0.6),
   /** Understanding: a metric this close to a condition's best candidate (cosine) is offered for it too. */
   coverMargin: z.number().min(0).max(1).default(0.05),
   /** Understanding: metrics whose unit is this far below the best match of what the question counts count other things. */

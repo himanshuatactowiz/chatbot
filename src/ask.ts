@@ -281,7 +281,11 @@ export async function understandQuestion(ctx: Context, question: string, opts: U
   if (reading.kind === 'search') { form = emptyForm('search'); return checked(); }
   if (reading.kind === 'other') { form = emptyForm('unsupported'); return checked(); }
 
-  matched = await matcherFor(cfg).match(reading, { coverMargin: cfg.coverMargin, unitMargin: cfg.unitMargin, lexicalWeight: cfg.lexicalWeight });
+  matched = await matcherFor(cfg).match(reading, { coverMargin: cfg.coverMargin, unitMargin: cfg.unitMargin, lexicalWeight: cfg.lexicalWeight, breakdownMinScore: cfg.breakdownMinScore });
+  if (matched.inferredBreakdown) {
+    const b = matched.inferredBreakdown;
+    fixes.push(`breakdown named no field: "${b.phrase}" is closest to ${b.field} (${b.score.toFixed(2)})`);
+  }
   const lost = unmatched(matched, cfg.conditionMinScore);
   if (lost.length) {
     const options = closest(matched, lost);

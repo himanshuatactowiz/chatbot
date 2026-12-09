@@ -95,6 +95,24 @@ describe('matching by meaning', () => {
     const m = await matcher.match(reading(['created'], { time }));
     assert.deepEqual(m.items, []);
   });
+  it('a breakdown that names no field takes the field closest to a phrase of the summary', async () => {
+    const r = emptyReading({ summary: 'count tasks per department', action: 'breakdown', things: 'tasks' });
+    const m = await matcher.match(r, { breakdownMinScore: 0.3 });
+    assert.equal(m.inferredBreakdown?.field, 'department');
+    assert.equal(m.breakdown[0]?.[0]?.entry.id, 'department');
+  });
+  it('no field close enough: the closest fields are kept to ask with, and nothing is guessed', async () => {
+    const r = emptyReading({ summary: 'count tasks per department', action: 'breakdown', things: 'tasks' });
+    const m = await matcher.match(r, { breakdownMinScore: 0.999 });
+    assert.deepEqual(m.breakdown, []);
+    assert.ok(m.breakdownOptions?.length);
+  });
+  it('a breakdown the reading names, or the setting off, infers nothing', async () => {
+    const named = await matcher.match(emptyReading({ summary: 'count tasks per department', action: 'breakdown', things: 'tasks', breakdownBy: ['region'] }), { breakdownMinScore: 0.3 });
+    assert.equal(named.inferredBreakdown, undefined);
+    const off = await matcher.match(emptyReading({ summary: 'count tasks per department', action: 'breakdown', things: 'tasks' }));
+    assert.equal(off.inferredBreakdown, undefined);
+  });
   it('the reading schema requires "things", so the unit check has something to compare', () => {
     assert.ok((readingJsonSchema() as { required: string[] }).required.includes('things'));
   });

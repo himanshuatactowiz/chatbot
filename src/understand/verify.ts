@@ -268,6 +268,11 @@ export function buildForm(choice: Choice, reading: Reading, matched: Matched, pr
     return Boolean(g);
   });
   f.groupBy = kept[0] ?? ''; f.groupByExtra = kept.slice(1);
+  // A breakdown that names no field, and no field of the summary was close enough: ask which one (never a plain count).
+  if (reading.action === 'breakdown' && !reading.breakdownBy.length && !reading.time.perEach && !f.groupBy && matched.breakdownOptions?.length) {
+    const options = [...new Set(matched.breakdownOptions.map((c) => (dims[c.entry.id] ? dims[c.entry.id]?.label : undefined)).filter((x): x is string => Boolean(x)))];
+    if (options.length) return { form: f, fixes, ask: { question: `Break down ${metric.label} by what?`, options: options.map((o) => `${metric.label} per ${o}`) } };
+  }
   // perEach splits a breakdown into days / months…; a plain count with only "per month" and no month is asked about.
   const t = reading.time;
   const perEach = reading.action === 'breakdown' || f.groupBy ? t.perEach : '';

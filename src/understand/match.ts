@@ -62,6 +62,11 @@ export interface MatchOptions {
   unitMargin?: number;
   /** Weight of word overlap (BM25, 0..1 per query) added to the embedding similarity. */
   lexicalWeight?: number;
+  /**
+   * A breakdown question whose reading names no field: the field closest to a phrase of the summary becomes the
+   * breakdown when it scores at least this; otherwise the closest fields are offered to ask with. 0 = off.
+   */
+  breakdownMinScore?: number;
 }
 
 export interface Matched {
@@ -78,6 +83,10 @@ export interface Matched {
   summaryScores?: Record<string, number>;
   /** Conditions that only named the date the period is on ("completed" with which: completed): not items. */
   absorbed?: string[];
+  /** A breakdown question that named no field: the phrase of the summary the breakdown was found from, and its score. */
+  inferredBreakdown?: { phrase: string; field: string; score: number };
+  /** A breakdown question that named no field, and no field was close enough: the closest fields, to ask with. */
+  breakdownOptions?: Candidate[];
 }
 
 export type Embedder = (texts: string[], kind: 'document' | 'query') => Promise<number[][]>;
@@ -288,7 +297,39 @@ export class Matcher {
     }
     const breakdown = breakdownVecs.map((v, i) => this.rank(v, all, (e) => e.kind === 'field', 12, reading.breakdownBy[i] ?? '', lw));
     const measure = measureVec ? this.rank(measureVec, all, (e) => e.kind === 'field' && e.dimKind === 'number', 8) : [];
-    return { items, metrics, breakdown, measure, units, summaryScores, absorbed };
+    const out: Matched = { items, metrics, breakdown, measure, units, summaryScores, absorbed };
+    if (reading.action === 'breakdown' && !reading.breakdownBy.length && !t.perEach && opts.breakdownMinScore) {
+      await this.inferBreakdown(reading, all, opts.breakdownMinScore, out);
+    }
+    return out;
+  }
+
+  /**
+   * The reading says "breakdown" but names no field: compare each short phrase of the summary (1 to 3 words) with
+   * the fields, leaving out phrases made only of words the reading already placed (what is counted, its conditions,
+   * names, the action). The closest field becomes the breakdown when it is close enough, else the closest fields are
+   * offered to ask with.
+   */
+  private async inferBreakdown(reading: Reading, all: number[][], minScore: number, out: Matched): Promise<void> {
+    const placed = new Set(tokens([reading.things, reading.action, ...reading.conditions.flatMap((c) => [c.meaning, c.said]), ...reading.names.map((n) => n.text)].join(' ')));
+    const w = (reading.summary || '').split(/[^\p{L}\p{N}&-]+/u).filter(Boolean);
+    const phrases = [...new Set(w.flatMap((_, i) => [1, 2, 3].map((n) => w.slice(i, i + n)).filter((g, j) => g.length === j + 1))
+      .filter((g) => tokens(g.join(' ')).some((x) => !placed.has(x))).map((g) => g.join(' ')))];
+    if (!phrases.length) return;
+    const vecs = await this.embedder(phrases, 'query');
+    let best: { phrase: string; ranked: Candidate[] } | undefined;
+    phrases.forEach((phrase, i) => {
+      const ranked = this.rank(vecs[i] ?? [], all, (e) => e.kind === 'field' && e.dimKind !== 'bool', 12);
+      if (ranked[0] && (!best || ranked[0].score > (best.ranked[0]?.score ?? 0))) best = { phrase, ranked };
+    });
+    const top = best?.ranked[0];
+    if (!best || !top) return;
+    if (top.score >= minScore) {
+      out.breakdown = [best.ranked];
+      out.inferredBreakdown = { phrase: best.phrase, field: top.entry.id, score: top.score };
+    } else {
+      out.breakdownOptions = best.ranked.slice(0, 4);
+    }
   }
 }
 

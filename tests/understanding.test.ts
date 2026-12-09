@@ -160,6 +160,17 @@ describe('tidying the reading (names, codes, breakdowns, dates)', () => {
     assert.deepEqual(t.reading.conditions, []);
     assert.deepEqual(t.reading.names, [{ kind: 'person', text: 'Meera Kapoor', as: 'tl' }]);
   });
+  it('a period that is two dates instead of a token becomes the range between them', () => {
+    const t = tidy({ time: { period: '2030-03-10..2030-03-01', from: '', to: '', which: '', perEach: '' } });
+    assert.deepEqual([t.reading.time.period, t.reading.time.from, t.reading.time.to], ['', '2030-03-01', '2030-03-10']);
+  });
+  it('"how many" of what a metric counts, about a named record, is data, not the record\'s details', () => {
+    const named = { names: [{ kind: 'project' as const, text: 'XY-101', as: '' }] };
+    assert.equal(tidy({ kind: 'details', action: 'count', things: 'domains', ...named }).reading.kind, 'data');
+    // A details question that lists (its developers) or counts nothing the catalog counts stays details.
+    assert.equal(tidy({ kind: 'details', action: 'list', things: 'domains', ...named }).reading.kind, 'details');
+    assert.equal(tidy({ kind: 'details', action: 'count', things: '', ...named }).reading.kind, 'details');
+  });
   it('a condition whose user words are only a name: the clean phrase is the relation', () => {
     const t = tidy({ conditions: [cond('developer', 'Ajay')] });
     assert.deepEqual(t.reading.names, [{ kind: 'person', text: 'Ajay', as: 'developer' }]);

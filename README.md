@@ -86,6 +86,7 @@ Understanding settings (all optional; defaults in `src/config.ts`):
 | `lexicalWeight` | 0.08 | weight of word overlap (BM25, 0..1) added to embedding similarity (0 = embeddings only) |
 | `conditionMinScore` | 0.3 (0.6 in `model.json`) | a condition whose closest catalog entry scores below this is asked about, not guessed ("stuck", "critical") |
 | `filterSwapMargin` | 0.12 | two conditions chose two metrics: one may become a filter of the other only if that filter scores at most this much below its metric |
+| `breakdownMinScore` | 0.6 | a breakdown question whose reading names no field takes the field closest to a phrase of its summary when it scores at least this; otherwise the bot asks what to break down by (0 = off) |
 | `pickSamples`, `sampleTemperature`, `agreement` | 1, 0.7, majority | pick N times; extra picks are sampled; disagreement asks the user (`unanimous`: any disagreement asks) |
 | `pickThink`, `thinkMaxTokens` | false, 3000 | thinking for the pick step only |
 | `readModel`, `pickModel` | "" | a different model for one step (empty = `chatModel`) |

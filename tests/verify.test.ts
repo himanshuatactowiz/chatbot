@@ -221,3 +221,18 @@ describe('buildForm: a metric of empty fields and a named value of that field', 
     assert.deepEqual(v.unclear?.map((i) => i.n), [1]);
   });
 });
+
+describe('buildForm: a breakdown with no field', () => {
+  it('asks what to break down by, offering the closest fields the metric has (never a plain count)', () => {
+    const options = [c(field('department', 'enum')), c(field('region', 'enum'))];
+    const v = buildForm(choice('tasks'), reading({ action: 'breakdown' }), matched([], { breakdownOptions: options }));
+    assert.match(v.ask?.question ?? '', /Break down .* by what\?/);
+    assert.equal(v.ask?.options.length, 1); // region is a field of domains, not of tasks
+    assert.match(v.ask?.options[0] ?? '', /per Department$/);
+  });
+  it('a field inferred by the matcher is the breakdown', () => {
+    const v = buildForm(choice('tasks'), reading({ action: 'breakdown' }), matched([], { breakdown: [[c(field('department', 'enum'))]] }));
+    assert.equal(v.form.groupBy, 'department');
+    assert.equal(v.ask, undefined);
+  });
+});
