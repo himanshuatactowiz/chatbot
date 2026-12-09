@@ -1,6 +1,6 @@
 {
   "baseUrl": "http://localhost:11434",
-  "chatModel": "qwen3:8b",
+  "chatModel": "gemma3:12b",
   "embedModel": "nomic-embed-text",
   "numCtx": 8192,
   "keepAlive": "24h",
